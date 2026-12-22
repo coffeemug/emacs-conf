@@ -49,6 +49,8 @@
   ;; Platform specific
   (when (eq system-type 'darwin)
     (setq mac-command-modifier 'meta))
+  (when (boundp 'x-super-keysym)
+    (setq x-super-keysym 'meta))
 
   :bind (("C-o" . other-window))
 
@@ -59,7 +61,7 @@
       (goto-char isearch-other-end)))
 
   :hook (isearch-mode-end . my-goto-match-beginning)
-  
+
   :bind (("C-s" . isearch-forward-regexp)
 	 ("C-r" . isearch-backward-regexp)
 	 ("M-%" . query-replace-regexp))
@@ -108,7 +110,7 @@
   (global-corfu-mode)
   (corfu-popupinfo-mode)
   (corfu-history-mode)
-  
+
   :custom
   (corfu-auto t)
   (corfu-popupinfo-delay '(nil . 1.0))
@@ -201,7 +203,7 @@
 (use-package doom-modeline
   :config
   (doom-modeline-mode 1)
-  
+
   :custom
   (doom-modeline-project-detection 'project)
   (doom-modeline-buffer-file-name-style 'auto))
@@ -230,7 +232,7 @@
   :ensure nil
 
   ;:custom (eldoc-echo-area-use-multiline-p nil)
-  
+
   :hook ((c-ts-mode . eglot-ensure)
 	 (c++-ts-mode . eglot-ensure)))
 
@@ -270,7 +272,7 @@
 					 (face-foreground org-face nil t)
 					 (face-background 'default nil t)
 					 org-heading-markup-alpha-factor))))
-  
+
   :hook (org-mode . (lambda ()
   		      (font-lock-add-keywords
   		       nil
@@ -280,7 +282,7 @@
   						  (- (match-end 0) 1)
   						  'face
   						  (org-de-emphasized-face level)))))))))
-  
+
   ;; style list bullet points and horizontal separators
   :hook (org-mode . (lambda ()
 		      (font-lock-add-keywords
