@@ -46,8 +46,11 @@
   (when (display-graphic-p)
     (tool-bar-mode 0)
     (scroll-bar-mode -1)
-    (pixel-scroll-precision-mode)
     (setq-default cursor-type 'bar))
+
+  ;; A daemon can start before its first graphical frame.
+  (when (or (display-graphic-p) (daemonp))
+    (pixel-scroll-precision-mode 1))
 
   ;; Platform specific
   (when (eq system-type 'darwin)
@@ -305,8 +308,18 @@
   :custom
   (css-indent-offset 2))
 
-;; Projects: one open at a time, with the development setup for its kind
-;; (dev.el, dev-py.el, ...) switched on while it is open. See project-x.el.
-(load (expand-file-name "project-x"
-                        (file-name-directory
-                         (file-truename (or load-file-name buffer-file-name)))))
+(let ((dir (file-name-directory
+            (file-truename (or load-file-name buffer-file-name)))))
+  ;; Keep the highlight on its original line on both Linux and macOS.
+  (load (expand-file-name "scroll-hl-line" dir))
+
+  (when (and (eq system-type 'gnu/linux) (featurep 'pgtk))
+    ;; Let pgtk-scroll handle wheel scaling and animation.
+    (setq mouse-wheel-progressive-speed nil
+          pixel-scroll-precision-interpolate-mice nil
+          pixel-scroll-precision-large-scroll-height nil)
+    (load (expand-file-name "pgtk-scroll" dir)))
+
+  ;; Projects: one open at a time, with the development setup for its kind
+  ;; (dev.el, dev-py.el, ...) switched on while it is open. See project-x.el.
+  (load (expand-file-name "project-x" dir)))
