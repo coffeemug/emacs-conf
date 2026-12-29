@@ -205,6 +205,51 @@
   :config
   (which-key-mode))
 
+(use-package popper
+  :bind (("C-." . popper-toggle)
+         ("C-M-`" . popper-toggle-type))
+  :init
+  (setq popper-reference-buffers
+        `("\\*Messages\\*$" "\\*Warnings\\*$"
+          ,(rx buffer-start "*inferior-lisp*")
+          ,(rx buffer-start "*slime-events*" buffer-end)
+          ,(rx buffer-start "*slime-repl" (or space "*"))
+          help-mode compilation-mode slime-repl-mode))
+  (setq popper-window-height
+        (lambda (win)
+          (fit-window-to-buffer win
+                                (floor (frame-height) 3)
+                                (floor (frame-height) 4))))
+  (popper-mode 1)
+  :config
+  (defun my-popper-window-command (command)
+    (when (assq (selected-window) popper-open-popup-alist)
+      ;; Popper hides all visible popups when there's nothing to cycle to.
+      (let ((group (when popper-group-function (funcall popper-group-function))))
+        (if (alist-get group popper-buried-popup-alist nil nil #'equal)
+            command
+          #'ignore))))
+  ;; C-[ is ESC. Decode it before Meta prefix lookup on graphical terminals.
+  (defun my-popper-decode-bracket (frame)
+    (with-selected-frame frame
+      (when (display-graphic-p)
+        (define-key input-decode-map [27]
+                    '(menu-item "" [popper-back]
+                      :filter (lambda (key)
+                                (when (and popper-mode
+                                           (assq (selected-window) popper-open-popup-alist))
+                                  key)))))))
+  (add-hook 'after-make-frame-functions #'my-popper-decode-bracket)
+  (mapc #'my-popper-decode-bracket (frame-list))
+  (let ((map (make-sparse-keymap)))
+    (dolist (key '("<popper-back>" "M-[" "M-{"))
+      (define-key map (kbd key)
+                  '(menu-item "" popper-cycle-backwards :filter my-popper-window-command)))
+    (dolist (key '("C-]" "M-]" "M-}"))
+      (define-key map (kbd key)
+                  '(menu-item "" popper-cycle :filter my-popper-window-command)))
+    (add-to-list 'minor-mode-map-alist (cons 'popper-mode map))))
+
 (use-package treesit
   :ensure nil
   :custom
