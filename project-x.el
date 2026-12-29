@@ -267,6 +267,10 @@ Asks about unsaved files first; quitting there leaves everything as it was."
   (when (and (executable-find "git") (executable-find "python3"))
     (treemacs-git-mode 'deferred)
     (treemacs-hide-gitignored-files-mode 1))
+  ;; Files open in the window chosen below, by mouse and by RET alike.
+  (setq treemacs-default-visit-action #'project-x-tree-visit)
+  (treemacs-define-doubleclick-action 'file-node-open #'project-x-tree-visit)
+  (treemacs-define-doubleclick-action 'file-node-closed #'project-x-tree-visit)
   :hook (treemacs-mode . project-x--tree-setup)
   :bind (("C-\\" . treemacs)
          :map treemacs-mode-map
@@ -322,6 +326,61 @@ Asks about unsaved files first; quitting there leaves everything as it was."
           (treemacs--prefetch-gitignore-cache (treemacs-canonical-path root))))
       (project-x--tree-sync)
       (project-x--hover-start))))
+
+;;;; Which window a file from the tree opens in
+;;
+;; Treemacs opens a file in the most recently used window, whatever it
+;; shows, so a click made on the way back from the REPL replaces the REPL.
+;; Instead, in this order:
+;; 1. the window already showing the file;
+;; 2. the most recently used editor window: one showing a file, or a buffer
+;;    that is not a tool's (REPL, debugger, help, ...). Tools' buffers are
+;;    told by their names, *like this*; *scratch* counts as an editor;
+;; 3. with tools in every window, the least recently used of them.
+
+(defun project-x--tree-window-p (window)
+  (eq (buffer-local-value 'major-mode (window-buffer window)) 'treemacs-mode))
+
+(defun project-x--editor-window-p (window)
+  "Non-nil when WINDOW shows something a file may take the place of."
+  (let ((buffer (window-buffer window)))
+    (and (not (window-dedicated-p window))
+         (not (project-x--tree-window-p window))
+         (or (buffer-file-name buffer)
+             (equal (buffer-name buffer) "*scratch*")
+             (not (string-match-p "\\`[ *]" (buffer-name buffer)))))))
+
+(defun project-x--editor-window (&optional frame)
+  "Return the most recently used editor window of FRAME, or nil."
+  (car (sort (seq-filter #'project-x--editor-window-p
+                         (window-list frame 'no-minibuffer))
+             (lambda (a b) (> (window-use-time a) (window-use-time b))))))
+
+(defun project-x--file-window (file)
+  "Return the window of the selected frame to open FILE in; see above.
+Nil when the frame has no window to use."
+  (or (when-let* ((buffer (get-file-buffer file)))
+        (get-buffer-window buffer))
+      (project-x--editor-window)
+      (car (sort (seq-remove (lambda (window)
+                               (or (window-dedicated-p window)
+                                   (project-x--tree-window-p window)))
+                             (window-list nil 'no-minibuffer))
+                 (lambda (a b) (< (window-use-time a) (window-use-time b)))))))
+
+(defun project-x-tree-visit (&optional arg)
+  "Open the file on the tree's current line in the window chosen above.
+Anything else on the line, and a tree with no other window beside it, is
+left to treemacs; ARG is passed on to it."
+  (interactive "P")
+  (let* ((button (treemacs-current-button))
+         (path (and button (treemacs-button-get button :path)))
+         (window (and (stringp path) (file-regular-p path)
+                      (project-x--file-window path))))
+    (if (not window)
+        (treemacs-visit-node-no-split arg)
+      (select-window window)
+      (find-file path))))
 
 ;;;; Which line of the tree is highlighted
 ;;
@@ -395,7 +454,11 @@ Asks about unsaved files first; quitting there leaves everything as it was."
       (with-current-buffer (window-buffer window)
         (when (derived-mode-p 'treemacs-mode)
           (let* ((focused (eq window selected))
-                 (editor (if focused (get-mru-window frame nil t) selected))
+                 ;; The window a click would open a file in, tools aside.
+                 (editor (if (and (not focused)
+                                  (project-x--editor-window-p selected))
+                             selected
+                           (project-x--editor-window frame)))
                  (buffer (and editor (window-buffer editor))))
             (setq project-x--tree-file
                   (and buffer (or (null project-x-current)
