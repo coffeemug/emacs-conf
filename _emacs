@@ -130,6 +130,7 @@
   :custom
   (consult-preview-key nil)
 
+  :config
   (defun gb/consult--source-recentf-items ()
     (let ((ht (consult--buffer-file-hash))
           file-name-handler-alist ;; No Tramp slowdown please.
