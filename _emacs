@@ -308,4 +308,5 @@
 ;; Projects: one open at a time, with the development setup for its kind
 ;; (dev.el, dev-py.el, ...) switched on while it is open. See project-x.el.
 (load (expand-file-name "project-x"
-                        (file-name-directory (or load-file-name buffer-file-name))))
+                        (file-name-directory
+                         (file-truename (or load-file-name buffer-file-name)))))

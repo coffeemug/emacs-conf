@@ -17,6 +17,15 @@
     (dev-add-advice 'corfu--sort-function :around #'my/corfu-sort-after-dot)
     (push 'dev-py dev--active)
     (dev-add-hook 'python-base-mode-hook #'my/python-eglot-ensure)
+    ;; Wait for treemacs: setting its list earlier would lose its defaults.
+    (with-eval-after-load 'treemacs
+      (when (memq 'dev-py dev--active)
+        (add-to-list 'treemacs-ignored-file-predicates #'dev-py--tree-ignore-p)))
+    (dev-on-disable
+     (lambda ()
+       (when (boundp 'treemacs-ignored-file-predicates)
+         (setq treemacs-ignored-file-predicates
+               (delq #'dev-py--tree-ignore-p treemacs-ignored-file-predicates)))))
     (when (require 'doom-modeline-env nil t)
       (dev-set 'doom-modeline-env-python-command #'my/modeline-python-command))
     (when (my/swanky-python-available-p)
@@ -34,6 +43,7 @@
          (lambda () (define-key slime-inspector-mode-map "," previous))))
       ;; The completion popup in the REPL too.
       (dev-add-hook 'slime-repl-mode-hook #'corfu-mode)
+      (dev-add-hook 'slime-repl-mode-hook #'dev-py--repl-whole-cursor-line)
       ;; SLIME adds its own signature display to Python buffers when it loads
       ;; into them; put the echo-area order from dev.el back afterwards.
       (dev-add-hook 'slime-autodoc-mode-hook #'my/eglot-eldoc-order 90)
@@ -44,6 +54,25 @@
       (dev-add-advice 'slime-py-open-paren :around
                       #'my/slime-py-plain-paren-in-eglot)
       (dev-on-disable #'dev-py--slime-shutdown))))
+
+;;; File tree
+
+;; Keep __pycache__ out of the treemacs side panel. Git ignores it already,
+;; but treemacs learns that too late for a directory Python has just made:
+;; it then folds the new __pycache__ into a collapsed row such as src/pkg,
+;; and the package's own files vanish from the tree until a refresh.
+(defun dev-py--tree-ignore-p (filename _path)
+  "Say whether treemacs should leave out FILENAME; see above."
+  (string= filename "__pycache__"))
+
+;;; REPL scrolling
+
+;; `pixel-scroll-precision-mode' (on in the init file) lets the line the
+;; cursor is on stay cut off at the bottom of a window. In the REPL that is
+;; the line being typed, whenever the window is not a whole number of lines
+;; tall. Ask for the whole line there.
+(defun dev-py--repl-whole-cursor-line ()
+  (setq-local make-cursor-line-fully-visible t))
 
 ;;; Python attribute completion
 
