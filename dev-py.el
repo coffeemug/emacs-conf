@@ -61,6 +61,9 @@
       (when (fboundp 'slime-star-display-eval-result)
         (dev-add-advice 'slime-star-display-eval-result :before-while #'stringp))
       (dev-add-advice 'slime-eval :around #'my/slime-finish-request)
+      (dev-add-advice 'slime-repl-set-package :around #'dev-py--switch-module)
+      (dev-add-advice 'slime-sync-package-and-default-directory :before
+                      #'dev-py--load-module-before-sync)
       (dev-add-advice 'slime-py-complete-symbol :filter-return
                       #'my/slime-py-open-after-dot)
       (dev-add-advice 'slime-py-open-paren :around
@@ -197,6 +200,87 @@
 
 (use-package py-isort
   :if (my/swanky-python-available-p))
+
+;; Swanky's package list only includes modules already in sys.modules.
+(defun dev-py--project-modules (project)
+  "Return an alist of module names and files without importing anything."
+  (let ((root (project-root project))
+        (files (make-hash-table :test #'equal))
+        modules)
+    (dolist (file (project-files project))
+      (when (and (string-suffix-p ".py" file) (file-regular-p file))
+        (puthash (file-relative-name file root) file files)))
+    (maphash
+     (lambda (path file)
+       (let* ((dir (if (and (string-prefix-p "src/" path)
+                            (not (gethash "src/__init__.py" files)))
+                       "src/" ""))
+              (base (file-name-sans-extension (string-remove-prefix dir path)))
+              (parts (split-string base "/")))
+         ;; Each parent directory must be a regular Python package.
+         (when (and (seq-every-p (lambda (part)
+                                   (string-match-p "\\`[[:alpha:]_][[:alnum:]_]*\\'" part))
+                                 parts)
+                    (cl-loop for parent in (butlast parts)
+                             do (setq dir (concat dir parent "/"))
+                             always (gethash (concat dir "__init__.py") files)))
+           (when (equal (car (last parts)) "__init__")
+             (setq parts (butlast parts)))
+           (when parts
+             (push (cons (string-join parts ".") file) modules)))))
+     files)
+    modules))
+
+(defun dev-py--load-module-before-sync ()
+  "Import the current Python file before SLIME checks whether its package exists."
+  (when (and (derived-mode-p 'python-base-mode)
+             buffer-file-name (file-regular-p buffer-file-name)
+             (equal (slime-lisp-implementation-name) "python"))
+    (let ((file (slime-to-lisp-filename buffer-file-name)))
+      ;; Loading an already imported file would re-execute its top-level code.
+      (unless (slime-eval `(cl:packagep (swank::guess-package ,file)))
+        (slime-eval `(swank:load-file ,file))))))
+
+(defvar vertico-sort-override-function)
+(defvar dev-py--module-history nil
+  "Minibuffer history for Swanky's package switcher, saved by Savehist.")
+
+(defun dev-py--read-module (modules loaded initial)
+  "Put project modules first and private names last in the package prompt."
+  (let ((project-names (make-hash-table :test #'equal)))
+    (dolist (module modules)
+      (puthash (car module) t project-names))
+    (let ((vertico-sort-override-function
+           (lambda (candidates)
+             (let (local external private)
+               (dolist (name (vertico-sort-history-alpha candidates))
+                 (cond ((and (not (equal name "__main__"))
+                             (string-match-p (rx (or string-start ".") "_") name))
+                        (push name private))
+                       ((gethash name project-names) (push name local))
+                       (t (push name external))))
+               (nconc (nreverse local) (nreverse external) (nreverse private))))))
+      (completing-read "Package: " (delete-dups (append loaded (mapcar #'car modules)))
+                       nil t initial 'dev-py--module-history))))
+
+(defun dev-py--switch-module (switch name)
+  "Offer project modules for ,in-package and import only the chosen one."
+  (interactive
+   (lambda (spec)
+     (if-let* ((project (or (bound-and-true-p project-x-current) (project-current)))
+               ((equal (slime-lisp-implementation-name) "python")))
+         (let* ((loaded (slime-eval '(swank:list-all-package-names t)))
+                (modules (dev-py--project-modules project))
+                (guess (ignore-errors
+                         (slime-eval `(swank::guess-package ,(slime-current-package)))))
+                (initial (unless (equal guess (slime-lisp-package)) guess))
+                (name (dev-py--read-module modules loaded initial)))
+           (when-let* ((file (cdr (assoc name modules)))
+                       ((not (member name loaded))))
+             (slime-eval `(swank:load-file ,(slime-to-lisp-filename file))))
+           (list name))
+       (advice-eval-interactive-spec spec))))
+  (funcall switch name))
 
 (defun my/uv-swanky-options ()
   "Start uv in the active project even when SLIME is launched from scratch."
