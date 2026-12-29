@@ -146,6 +146,13 @@
 (use-package py-isort
   :if (my/swanky-python-available-p))
 
+(defun my/uv-swanky-options ()
+  "Start uv in the active project even when SLIME is launched from scratch."
+  (let ((project (bound-and-true-p project-x-current)))
+    `(("uv" "run" "--with-editable" ,my/swanky-python-dir "python")
+      ,@(when project
+          (list :directory (expand-file-name (project-root project)))))))
+
 (use-package slime
   :if (my/swanky-python-available-p)
   :defer t
@@ -160,9 +167,8 @@
   :config
   ;; Start the project's Python through uv, with swanky-python added for that
   ;; run only, so nothing is installed into the project's own environment.
-  (add-to-list 'slime-lisp-implementations
-               `(uv-swanky ("uv" "run" "--with-editable" ,my/swanky-python-dir
-                            "python")))
+  (setf (alist-get 'uv-swanky slime-lisp-implementations)
+        '(my/uv-swanky-options))
   (setq slime-default-lisp 'uv-swanky)
   ;; MELPA's SLIME reports no version, which would otherwise raise a
   ;; "Versions differ ... Continue?" prompt on every connection.

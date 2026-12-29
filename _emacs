@@ -131,6 +131,15 @@
   (consult-preview-key nil)
 
   :config
+  ;; Keep logs and transient panels under C-x b SPC, including in projects.
+  ;; Leave interactive buffers such as *scratch*, shells and REPLs visible.
+  (add-to-list 'consult-buffer-filter
+               (rx buffer-start "*"
+                   (or "EGLOT " "slime-help:" "eldoc"
+                       "Messages*" "Warnings*" "inferior-lisp*"
+                       "slime-events*" "slime-compilation*" "slime-inspector*"
+                       "Python documentation*")))
+
   (defun gb/consult--source-recentf-items ()
     (let ((ht (consult--buffer-file-hash))
           file-name-handler-alist ;; No Tramp slowdown please.

@@ -100,7 +100,6 @@ or choose any directory."
       (let ((project (project-x--project-at root)))
         (setq project-x-current project)
         (project-remember-project project))
-      (project-x--set-home root)
       (project-x--enable-types root)
       (project-x--show-tree)
       (force-mode-line-update t)
@@ -130,12 +129,14 @@ or choose any directory."
         (error (message "project-x: the %s setup failed: %s"
                         name (error-message-string err)))))))
 
-(defun project-x--set-home (directory)
-  "Make DIRECTORY the starting point for C-x C-f in the buffers that are kept."
-  (dolist (name project-x-keep-buffers)
-    (when-let* ((buffer (get-buffer name)))
-      (with-current-buffer buffer
-        (setq default-directory directory)))))
+(defun project-x-find-file ()
+  "Start Ido at the open project root in persistent buffers and SLIME REPLs."
+  (interactive)
+  (if (and project-x-current
+           (or (member (buffer-name) project-x-keep-buffers)
+               (derived-mode-p 'slime-repl-mode)))
+      (ido-find-file-in-dir (project-root project-x-current))
+    (ido-find-file)))
 
 (defun project-x--reset ()
   "Bring Emacs back to how it started: nothing open, no development setup.
@@ -172,7 +173,6 @@ Asks about unsaved files first; quitting there leaves everything as it was."
         (with-current-buffer buffer
           (set-buffer-modified-p nil))
         (ignore-errors (kill-buffer buffer)))))
-  (project-x--set-home (expand-file-name "~/"))
   (force-mode-line-update t))
 
 ;;; The file panel
@@ -250,6 +250,7 @@ Asks about unsaved files first; quitting there leaves everything as it was."
 (use-package treemacs
   :custom
   (treemacs-is-never-other-window t)
+  (treemacs-persist-file nil)  ; project-x supplies the active project
   :defer t
   :init
   ;; The project's name on the top line: treemacs and the colour themes make
@@ -508,6 +509,7 @@ Asks about unsaved files first; quitting there leaves everything as it was."
 
 ;;; Keys
 
+(keymap-global-set "C-x C-f" #'project-x-find-file)
 (keymap-set project-prefix-map "p" #'project-x-open)
 (keymap-set project-prefix-map "k" #'project-x-close)
 
