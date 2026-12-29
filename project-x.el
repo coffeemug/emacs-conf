@@ -248,6 +248,8 @@ Asks about unsaved files first; quitting there leaves everything as it was."
         (push next unread-command-events)))))
 
 (use-package treemacs
+  :custom
+  (treemacs-is-never-other-window t)
   :defer t
   :init
   ;; The project's name on the top line: treemacs and the colour themes make
