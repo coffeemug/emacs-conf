@@ -14,6 +14,7 @@
   (interactive)
   (unless (memq 'dev-py dev--active)
     (dev-enable)
+    (dev-add-advice 'corfu--sort-function :around #'my/corfu-sort-after-dot)
     (push 'dev-py dev--active)
     (dev-add-hook 'python-base-mode-hook #'my/python-eglot-ensure)
     (when (require 'doom-modeline-env nil t)
@@ -25,12 +26,54 @@
       ;; SLIME adds its own signature display to Python buffers when it loads
       ;; into them; put the echo-area order from dev.el back afterwards.
       (dev-add-hook 'slime-autodoc-mode-hook #'my/eglot-eldoc-order 90)
+      (dev-add-advice 'my/docs-at-point :around #'my/python-docs-at-point)
       (dev-add-advice 'slime-eval :around #'my/slime-finish-request)
       (dev-add-advice 'slime-py-complete-symbol :filter-return
                       #'my/slime-py-open-after-dot)
       (dev-add-advice 'slime-py-open-paren :around
                       #'my/slime-py-plain-paren-in-eglot)
       (dev-on-disable #'dev-py--slime-shutdown))))
+
+;;; Python attribute completion
+
+;; After a dot, group ordinary names, ALL_CAPS constants, _private names,
+;; then __dunder__ names. Within each group, show recent picks first and
+;; sort the rest alphabetically ignoring case. Keep server order elsewhere.
+(defun my/corfu-attribute-sort (candidates)
+  (let ((picked (make-hash-table :test #'equal))
+        (position 0))
+    (dolist (name (bound-and-true-p corfu-history))
+      (unless (gethash name picked) (puthash name position picked))
+      (setq position (1+ position)))
+    (cl-flet ((key (name)
+                (list (gethash (substring-no-properties name) picked most-positive-fixnum)
+                      (cond ((string-prefix-p "__" name) 3)
+                            ((string-prefix-p "_" name) 2)
+                            ((let ((case-fold-search nil)) ; ALL_CAPS constant
+                               (string-match-p "\\`[A-Z][A-Z0-9_]*\\'" name))
+                             1)
+                            (t 0))
+                      (downcase name))))
+      (mapcar #'cdr
+              (sort (mapcar (lambda (name) (cons (key name) name)) candidates)
+                    (lambda (a b)
+                      (pcase-let ((`(,ap ,ac ,an) (car a))
+                                  (`(,bp ,bc ,bn) (car b)))
+                        (cond ((/= ac bc) (< ac bc))
+                              ((/= ap bp) (< ap bp))
+                              (t (string< an bn))))))))))
+
+(defun my/corfu-sort-after-dot (default)
+  "Around advice for `corfu--sort-function': use the order above after a dot."
+  (if (and (or (derived-mode-p 'python-base-mode)
+               (and (derived-mode-p 'slime-repl-mode)
+                    (slime-connected-p)
+                    (equal (slime-lisp-implementation-name) "python")))
+           (save-excursion
+             (skip-chars-backward "A-Za-z0-9_")
+             (eq (char-before) ?.)))
+      #'my/corfu-attribute-sort
+    (funcall default)))
 
 ;;; Eglot
 
@@ -125,6 +168,65 @@
   ;; "Versions differ ... Continue?" prompt on every connection.
   (setq slime-protocol-version 'ignore)
 )
+
+(defun my/python-hover ()
+  "Get fresh hover data for the symbol at point on an explicit help request."
+  (when (bound-and-true-p eglot--managed-mode)
+    (ignore-errors
+      (plist-get (jsonrpc-request (eglot-current-server) :textDocument/hover
+                                  (eglot--TextDocumentPositionParams) :timeout 2)
+                 :contents))))
+
+(defun my/python-docs-indent ()
+  "Render basedpyright's leading HTML spaces as indentation."
+  (save-excursion
+    (goto-char (point-min))
+    (while (re-search-forward "^\\(?:&nbsp;\\)+" nil t)
+      (replace-match (make-string (/ (- (match-end 0) (match-beginning 0)) 6) ?\s)
+                     t t))))
+
+(defun my/python-docs-at-point (fallback)
+  "Show Eglot hover docs when available.
+With a prefix argument, open the full SLIME help page instead."
+  (let ((panel (window-with-parameter 'my/python-docs)))
+    (cond
+     (panel (quit-window nil panel))
+     ((or (not (derived-mode-p 'python-base-mode 'slime-repl-mode))
+          (and (bound-and-true-p eldoc--doc-buffer)
+               (buffer-live-p eldoc--doc-buffer)
+               (get-buffer-window eldoc--doc-buffer)))
+      (funcall fallback))
+     (t
+      (let* ((hover (unless current-prefix-arg (my/python-hover)))
+             (text (and hover (ignore-errors (eglot--hover-info hover))))
+             (name (and (not text)
+                        (fboundp 'slime-py-help-symbol)
+                        (slime-connected-p)
+                        (equal (slime-lisp-implementation-name) "python")
+                        (slime-symbol-at-point)))
+             (display-buffer-overriding-action
+              '((display-buffer-in-side-window)
+                (side . bottom) (window-height . 0.25)
+                (window-parameters . ((my/python-docs . t))))))
+        (if text
+            ;; Keep this explicit request separate from ElDoc's idle updates.
+            (let ((buffer (get-buffer-create "*Python documentation*")))
+              (with-current-buffer buffer
+                (special-mode)
+                (visual-line-mode 1)
+                (let ((inhibit-read-only t))
+                  (erase-buffer)
+                  (insert text)
+                  (my/python-docs-indent)
+                  (goto-char (point-min))))
+              (pop-to-buffer buffer))
+          (if current-prefix-arg
+              (if name
+                  (slime-py-help-symbol name)
+                (user-error "SLIME help needs a connected Python session and a symbol at point"))
+            (unless (and name (ignore-errors (bufferp (slime-py-help-symbol name))))
+              (let ((display-buffer-overriding-action nil))
+                (funcall fallback))))))))))
 
 ;; Completion-as-you-type (corfu) and SLIME's blocking requests get in each
 ;; other's way in two ways, both ending in "Reply to canceled synchronous

@@ -71,7 +71,6 @@
     (dev-add-advice 'corfu-auto--post-command :around #'my/corfu-auto-after-dot)
     (dev-add-advice 'corfu--in-region-1 :around #'my/corfu-mark-manual-start)
     (dev-add-advice 'corfu--try-completion :around #'my/corfu-no-prefix-expansion)
-    (dev-add-advice 'corfu--sort-function :around #'my/corfu-sort-after-dot)
     (dev-add-advice 'flymake-show-buffer-diagnostics :after
                     #'my/flymake-select-diagnostics)
     ;; Registered last, so it runs first on disable, while the hooks above
@@ -129,44 +128,6 @@
   "Around advice for `corfu--try-completion': don't insert the common prefix."
   (let ((result (apply fn str table pred pt more)))
     (if (and my/corfu-manual-start (consp result)) (cons str pt) result)))
-
-;; Order of the list right after a dot ("os.", "foo."): names picked before
-;; first (most recent first), then ordinary names alphabetically ignoring
-;; case, then ALL_CAPS constants, then _private names, then __dunder__ names.
-;; The language server's own order there is plain ASCII, which puts every
-;; CONSTANT before the functions. Everywhere else the source's own order is kept, since there
-;; it ranks by relevance (names in scope before auto-imports, and so on).
-(defun my/corfu-attribute-sort (candidates)
-  (let ((picked (make-hash-table :test #'equal))
-        (position 0))
-    (dolist (name (bound-and-true-p corfu-history))
-      (unless (gethash name picked) (puthash name position picked))
-      (setq position (1+ position)))
-    (cl-flet ((key (name)
-                (list (gethash (substring-no-properties name) picked most-positive-fixnum)
-                      (cond ((string-prefix-p "__" name) 3)
-                            ((string-prefix-p "_" name) 2)
-                            ((let ((case-fold-search nil)) ; ALL_CAPS constant
-                               (string-match-p "\\`[A-Z][A-Z0-9_]*\\'" name))
-                             1)
-                            (t 0))
-                      (downcase name))))
-      (mapcar #'cdr
-              (sort (mapcar (lambda (name) (cons (key name) name)) candidates)
-                    (lambda (a b)
-                      (pcase-let ((`(,ap ,ac ,an) (car a))
-                                  (`(,bp ,bc ,bn) (car b)))
-                        (cond ((/= ap bp) (< ap bp))
-                              ((/= ac bc) (< ac bc))
-                              (t (string< an bn))))))))))
-
-(defun my/corfu-sort-after-dot (default)
-  "Around advice for `corfu--sort-function': use the order above after a dot."
-  (if (save-excursion
-        (skip-chars-backward "A-Za-z0-9_")
-        (eq (char-before) ?.))
-      #'my/corfu-attribute-sort
-    (funcall default)))
 
 (use-package corfu
   :defer t
@@ -229,16 +190,11 @@
                hints))))))
 
 
-;; Echo-area docs in Eglot buffers, one line: inside a call's parentheses,
-;; the type line of the function being called ("(function) def f(...) -> T");
-;; otherwise the type line for the symbol at the cursor, or else a
-;; diagnostic. Available code actions come last, so they show in the full
-;; docs (C-h .) and reach the echo area only when there is nothing else.
+;; Give the active call's signature priority over hover text and diagnostics.
 (defun my/eglot-eldoc-order ()
   (when (bound-and-true-p eglot--managed-mode)
     (setq-local eldoc-documentation-functions
-                '(my/eglot-call-eldoc
-                  eglot-signature-eldoc-function
+                '(eglot-signature-eldoc-function
                   eglot-hover-eldoc-function
                   flymake-eldoc-function
                   eglot-highlight-eldoc-function
@@ -256,35 +212,7 @@
   (eglot-code-action-indications '(eldoc-hint))
 
   :bind (:map eglot-mode-map
-              ("C-h ." . my/docs-at-point))
-
-  :config
-  (defun my/eglot-call-eldoc (cb &rest _ignored)
-    "Docs for the function whose call parentheses the cursor is inside.
-Asks the language server for hover information at the function's name."
-    (when-let* (((eglot-server-capable :hoverProvider))
-                (open (nth 1 (syntax-ppss)))
-                ((eq (char-after open) ?\())
-                (name-end (save-excursion (goto-char open)
-                                          (skip-chars-backward " \t")
-                                          (point)))
-                ((memq (char-syntax (or (char-before name-end) ?\s)) '(?w ?_))))
-      (let ((buf (current-buffer)))
-        (eglot--async-request
-         (eglot--current-server-or-lose)
-         :textDocument/hover (save-excursion
-                               (goto-char (1- name-end))
-                               (eglot--TextDocumentPositionParams))
-         :success-fn (eglot--lambda ((Hover) contents range)
-                       (eglot--when-buffer-window buf
-                         (let* ((info (unless (seq-empty-p contents)
-                                        (eglot--hover-info contents range)))
-                                (pos (and info (string-match "\n" info))))
-                           (while (and pos (get-text-property pos 'invisible info))
-                             (setq pos (string-match "\n" info (1+ pos))))
-                           (funcall cb info :echo pos))))
-         :hint :my/call-hover))
-      t)))
+              ("C-h ." . my/docs-at-point)))
 
 ;;; Flymake
 
