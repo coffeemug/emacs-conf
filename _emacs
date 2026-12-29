@@ -211,6 +211,7 @@
   :init
   (setq popper-reference-buffers
         `("\\*Messages\\*$" "\\*Warnings\\*$"
+          ,(rx buffer-start "*Process List*" buffer-end)
           ,(rx buffer-start "*inferior-lisp*")
           ,(rx buffer-start "*slime-events*" buffer-end)
           ,(rx buffer-start "*slime-repl" (or space "*"))

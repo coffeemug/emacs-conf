@@ -57,6 +57,9 @@
       ;; into them; put the echo-area order from dev.el back afterwards.
       (dev-add-hook 'slime-autodoc-mode-hook #'my/eglot-eldoc-order 90)
       (dev-add-advice 'my/docs-at-point :around #'my/python-docs-at-point)
+      ;; Swanky returns nil after loading a file.  Inline messages need text.
+      (when (fboundp 'slime-star-display-eval-result)
+        (dev-add-advice 'slime-star-display-eval-result :before-while #'stringp))
       (dev-add-advice 'slime-eval :around #'my/slime-finish-request)
       (dev-add-advice 'slime-py-complete-symbol :filter-return
                       #'my/slime-py-open-after-dot)
