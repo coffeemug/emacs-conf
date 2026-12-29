@@ -91,6 +91,13 @@
               (min (max 1 pgtk-scroll-frames) (abs pgtk-scroll--remaining))))
       (unless pgtk-scroll--timer (pgtk-scroll--tick)))))
 
+;; M-< can leave the first line partially clipped after pixel scrolling.
+(defun my-show-buffer-start (&rest _)
+  (when (and (bobp) (eq (current-buffer) (window-buffer))
+             (> (window-vscroll nil t) 0))
+    (set-window-start nil (point-min))
+    (set-window-vscroll nil 0 t)))
+
 (defun pgtk-scroll--interrupt ()
   (unless (eq this-command 'pixel-scroll-precision) (pgtk-scroll--stop)))
 
@@ -100,8 +107,10 @@
   (pgtk-scroll--stop)
   (if pgtk-scroll-mode
       (progn
+        (advice-add 'beginning-of-buffer :after #'my-show-buffer-start)
         (advice-add 'pixel-scroll-precision :around #'pgtk-scroll--wheel)
         (add-hook 'pre-command-hook #'pgtk-scroll--interrupt))
+    (advice-remove 'beginning-of-buffer #'my-show-buffer-start)
     (advice-remove 'pixel-scroll-precision #'pgtk-scroll--wheel)
     (remove-hook 'pre-command-hook #'pgtk-scroll--interrupt)))
 

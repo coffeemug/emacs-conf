@@ -1,5 +1,9 @@
 ;;; -*- lexical-binding: t; -*-
 
+;; Local packages live alongside this file, even when the init file is symlinked.
+(add-to-list 'load-path
+             (file-name-directory (file-truename (or load-file-name buffer-file-name))))
+
 (use-package package
   :config
   (add-to-list 'package-archives '("melpa" . "https://melpa.org/packages/")))
@@ -171,6 +175,17 @@
   :config
   (global-hl-line-mode 1))
 
+(use-package scroll-hl-line
+  :ensure nil)
+
+(use-package pgtk-scroll
+  :ensure nil
+  :if (and (eq system-type 'gnu/linux) (featurep 'pgtk))
+  :custom
+  (mouse-wheel-progressive-speed nil)
+  (pixel-scroll-precision-interpolate-mice nil)
+  (pixel-scroll-precision-large-scroll-height nil))
+
 (use-package nerd-icons)
 
 (use-package nerd-icons-completion
@@ -308,18 +323,6 @@
   :custom
   (css-indent-offset 2))
 
-(let ((dir (file-name-directory
-            (file-truename (or load-file-name buffer-file-name)))))
-  ;; Keep the highlight on its original line on both Linux and macOS.
-  (load (expand-file-name "scroll-hl-line" dir))
-
-  (when (and (eq system-type 'gnu/linux) (featurep 'pgtk))
-    ;; Let pgtk-scroll handle wheel scaling and animation.
-    (setq mouse-wheel-progressive-speed nil
-          pixel-scroll-precision-interpolate-mice nil
-          pixel-scroll-precision-large-scroll-height nil)
-    (load (expand-file-name "pgtk-scroll" dir)))
-
-  ;; Projects: one open at a time, with the development setup for its kind
-  ;; (dev.el, dev-py.el, ...) switched on while it is open. See project-x.el.
-  (load (expand-file-name "project-x" dir)))
+;; One open project at a time, with its language-specific setup.
+(use-package project-x
+  :ensure nil)
