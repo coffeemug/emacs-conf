@@ -64,9 +64,11 @@
     ;; it on in other places of their own (dev-py.el: the SLIME REPL).
     (dev-add-hook 'eglot-managed-mode-hook #'my/corfu-follow-eglot)
     (dev-add-hook 'eglot-managed-mode-hook #'my/eglot-eldoc-order 90)
+    (dev-add-hook 'pre-redisplay-functions #'my/eglot-highlight-hints)
     (dev-add-hook 'before-save-hook #'corfu-quit)
     (dev-global-mode 'corfu-popupinfo-mode)
     (dev-global-mode 'corfu-history-mode)
+    (dev-add-advice 'corfu-auto--post-command :around #'my/corfu-auto-after-dot)
     (dev-add-advice 'corfu--in-region-1 :around #'my/corfu-mark-manual-start)
     (dev-add-advice 'corfu--try-completion :around #'my/corfu-no-prefix-expansion)
     (dev-add-advice 'corfu--sort-function :around #'my/corfu-sort-after-dot)
@@ -102,6 +104,16 @@
 (defun my/corfu-follow-eglot ()
   "Turn the completion popup on while Eglot manages this buffer."
   (corfu-mode (if (eglot-managed-p) 1 -1)))
+
+(defvar corfu-auto-commands)
+
+(defun my/corfu-auto-after-dot (fn)
+  "Allow Corfu to start automatically only after typing a dot."
+  ;; Still run the hook to cancel pending requests on subsequent keys.
+  (let ((corfu-auto-commands (and (eq last-command-event ?.)
+                                  (eq (char-before) ?.)
+                                  corfu-auto-commands)))
+    (funcall fn)))
 
 ;; When completion is asked for with TAB, just open the popup. By default
 ;; the text all candidates have in common is inserted first, which after
@@ -191,6 +203,31 @@
 
 ;;; Eglot
 
+;; Inlay hints are display strings, so they don't inherit the line overlay.
+(defvar-local my/eglot-highlighted-hints nil)
+
+(defun my/eglot-highlight-hints (_window)
+  "Extend the current line's background through Eglot's inlay hints."
+  (when (or my/eglot-highlighted-hints (bound-and-true-p eglot-inlay-hints-mode))
+    (let* ((line (bound-and-true-p global-hl-line-overlay))
+           (hints (when (and (overlayp line) (eq (overlay-buffer line) (current-buffer)))
+                    (seq-filter (lambda (ov) (overlay-get ov 'eglot--inlay-hint))
+                                (overlays-in (overlay-start line) (overlay-end line))))))
+      (unless (equal hints (mapcar #'car my/eglot-highlighted-hints))
+        (dolist (saved my/eglot-highlighted-hints)
+          (when (overlay-buffer (car saved))
+            (apply #'overlay-put saved)))
+        (setq my/eglot-highlighted-hints
+              (mapcar
+               (lambda (ov)
+                 (let* ((key (if (overlay-get ov 'before-string) 'before-string 'after-string))
+                        (original (overlay-get ov key))
+                        (text (copy-sequence original)))
+                   (add-face-text-property 0 (length text) 'hl-line t text)
+                   (overlay-put ov key text)
+                   (list ov key original)))
+               hints))))))
+
 
 ;; Echo-area docs in Eglot buffers, one line: inside a call's parentheses,
 ;; the type line of the function being called ("(function) def f(...) -> T");
@@ -216,6 +253,7 @@
   ;; library's source, say) is handled by the server already running,
   ;; instead of starting another one for it.
   (eglot-extend-to-xref t)
+  (eglot-code-action-indications '(eldoc-hint))
 
   :bind (:map eglot-mode-map
               ("C-h ." . my/docs-at-point))
@@ -249,6 +287,18 @@ Asks the language server for hover information at the function's name."
       t)))
 
 ;;; Flymake
+
+(use-package flymake
+  :ensure nil
+  :defer t
+  :custom
+  (flymake-error-bitmap '(exclamation-mark flymake-error-fringe))
+  :config
+  ;; Use one mark for errors even when Flymake falls back to the margin.
+  (put 'flymake-error 'flymake-margin-string '("!" compilation-error))
+  ;; Keep warnings and notes in diagnostics and ElDoc without gutter marks.
+  (put 'flymake-warning 'before-string "")
+  (put 'flymake-note 'before-string ""))
 
 ;; Opening the diagnostics list (clicking a gutter mark, or M-x
 ;; flymake-show-buffer-diagnostics) moves focus to it. RET there jumps to
