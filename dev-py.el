@@ -41,6 +41,15 @@
         (define-key slime-inspector-mode-map "," #'slime-py-inspector-options)
         (dev-on-disable
          (lambda () (define-key slime-inspector-mode-map "," previous))))
+      ;; C-c C-c is SLIME's compile-defun, which swanky-python doesn't
+      ;; implement; in Python buffers make it evaluate the definition instead.
+      (let ((previous (lookup-key python-base-mode-map
+                                  [remap slime-compile-defun])))
+        (define-key python-base-mode-map [remap slime-compile-defun]
+                    #'slime-eval-defun)
+        (dev-on-disable
+         (lambda () (define-key python-base-mode-map
+                                [remap slime-compile-defun] previous))))
       ;; The completion popup in the REPL too.
       (dev-add-hook 'slime-repl-mode-hook #'corfu-mode)
       (dev-add-hook 'slime-repl-mode-hook #'dev-py--repl-whole-cursor-line)
