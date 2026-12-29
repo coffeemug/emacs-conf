@@ -21,6 +21,17 @@
       (dev-set 'doom-modeline-env-python-command #'my/modeline-python-command))
     (when (my/swanky-python-available-p)
       (dev-py--slime-hooks-on)
+      (require 'slime-presentations)
+      ;; SLIME attaches this map to live objects, including REPL results.
+      (let ((previous (lookup-key slime-presentation-map [mouse-1])))
+        (define-key slime-presentation-map [mouse-1]
+                    #'slime-inspect-presentation-at-mouse)
+        (dev-on-disable
+         (lambda () (define-key slime-presentation-map [mouse-1] previous))))
+      (let ((previous (lookup-key slime-inspector-mode-map ",")))
+        (define-key slime-inspector-mode-map "," #'slime-py-inspector-options)
+        (dev-on-disable
+         (lambda () (define-key slime-inspector-mode-map "," previous))))
       ;; The completion popup in the REPL too.
       (dev-add-hook 'slime-repl-mode-hook #'corfu-mode)
       ;; SLIME adds its own signature display to Python buffers when it loads
