@@ -230,7 +230,7 @@
           ,(rx buffer-start "*slime-events*" buffer-end)
           ,(rx buffer-start "*slime-repl" (or space "*"))
           ,(rx buffer-start "*sldb" (or space "*"))
-          help-mode compilation-mode slime-repl-mode sldb-mode))
+          help-mode compilation-mode slime-repl-mode sldb-mode slime-inspector-mode))
   (setq popper-window-height
         (lambda (win)
           (fit-window-to-buffer win
