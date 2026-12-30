@@ -1,8 +1,8 @@
 ;;; popper-x.el --- One popup panel built on Popper -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; M-` hides or reopens the panel.  Inside it, M-j moves it between
-;; bottom and right, M-[ and M-] cycle, and M-' includes or skips noisy buffers.
+;; M-' hides or reopens the panel.  Inside it, M-j moves it between
+;; bottom and right, M-[ and M-] cycle, and M-" includes or skips noisy buffers.
 ;; Quitting a popup returns to the previous visit on the same frame.
 
 ;;; Code:
@@ -62,7 +62,7 @@ to ordinary status.  BUFFER may be a buffer object or its name."
 (defun popper-x--log-indicator ()
   (propertize (if popper-x--include-logs " Noisy" "")
               'face 'mode-line-emphasis
-              'help-echo "M-' toggles noisy buffers in popup cycling"))
+              'help-echo "M-\" toggles noisy buffers in popup cycling"))
 
 (defvar popper-x--empty-buffer nil)
 
@@ -219,7 +219,7 @@ to ordinary status.  BUFFER may be a buffer object or its name."
                 '(menu-item "" popper-cycle-backwards :filter popper-x--window-command))
     (define-key map (kbd "M-]")
                 '(menu-item "" popper-cycle :filter popper-x--window-command))
-    (define-key map (kbd "M-'")
+    (define-key map (kbd "M-\"")
                 '(menu-item "" popper-x-toggle-logs :filter popper-x--window-command))
     (list (cons 'popper-x-mode map))))
 
@@ -300,7 +300,7 @@ to ordinary status.  BUFFER may be a buffer object or its name."
   :global t
   :group 'popper
   :keymap (define-keymap
-            "M-`" #'popper-toggle
+            "M-'" #'popper-toggle
             "C-M-`" #'popper-toggle-type)
   (if popper-x-mode
       (unless popper-x--saved-settings (popper-x--enable))
