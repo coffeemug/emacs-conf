@@ -228,8 +228,10 @@
           ,(rx buffer-start "*Process List*" buffer-end)
           ,(rx buffer-start "*inferior-lisp*")
           ,(rx buffer-start "*slime-events*" buffer-end)
+          ,(rx buffer-start "*slime-source*" buffer-end)
           ,(rx buffer-start "*slime-repl" (or space "*"))
           ,(rx buffer-start "*sldb" (or space "*"))
+	  ,(rx buffer-start "*Ido Completions*" buffer-end)
           help-mode compilation-mode slime-repl-mode sldb-mode slime-inspector-mode))
   (setq popper-window-height
         (lambda (win)
