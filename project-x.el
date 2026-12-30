@@ -247,7 +247,15 @@ Asks about unsaved files first; quitting there leaves everything as it was."
       (unless (mouse-event-p next)
         (push next unread-command-events)))))
 
+(defun project-x-toggle-tree ()
+  "Toggle Treemacs for the open project."
+  (interactive)
+  (if project-x-current
+      (call-interactively #'treemacs)
+    (message "Treemacs: no active project")))
+
 (use-package treemacs
+  :commands treemacs
   :custom
   (treemacs-is-never-other-window t)
   (treemacs-persist-file nil)  ; project-x supplies the active project
@@ -272,7 +280,7 @@ Asks about unsaved files first; quitting there leaves everything as it was."
   (treemacs-define-doubleclick-action 'file-node-open #'project-x-tree-visit)
   (treemacs-define-doubleclick-action 'file-node-closed #'project-x-tree-visit)
   :hook (treemacs-mode . project-x--tree-setup)
-  :bind (("C-\\" . treemacs)
+  :bind (("C-\\" . project-x-toggle-tree)
          :map treemacs-mode-map
          ("C-o" . other-window)
          ;; One click opens a file or expands a directory; treemacs's

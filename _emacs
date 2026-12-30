@@ -138,14 +138,26 @@
   (consult-preview-key nil)
 
   :config
-  ;; Keep logs and transient panels under C-x b SPC, including in projects.
-  ;; Leave interactive buffers such as *scratch*, shells and REPLs visible.
-  (add-to-list 'consult-buffer-filter
-               (rx buffer-start "*"
-                   (or "EGLOT " "slime-help:" "eldoc"
-                       "Messages*" "Warnings*" "inferior-lisp*"
-                       "slime-events*" "slime-compilation*" "slime-inspector*"
-                       "Python documentation*")))
+  ;; Consult inverts this same regexp list for C-x b SPC.
+  (defun my-consult-filter-popups (consult &rest args)
+    (let* ((popups (when (bound-and-true-p popper-x-mode)
+                     (seq-filter #'popper-x-captures-p (buffer-list))))
+           (consult-buffer-filter
+            (if popups
+                (cons (concat "\\`" (regexp-opt (mapcar #'buffer-name popups)) "\\'")
+                      consult-buffer-filter)
+              consult-buffer-filter)))
+      (apply consult args)))
+  (advice-add 'consult-buffer :around #'my-consult-filter-popups)
+
+  ;; Consult already hides internal buffers in the normal list.  Keep
+  ;; them out of the inverted list too, including Popper's blank panel.
+  (plist-put consult-source-hidden-buffer :items
+             (lambda ()
+               (consult--buffer-query
+                :sort 'visibility :filter 'invert :buffer-list t
+                :predicate (lambda (buf) (not (string-prefix-p " " (buffer-name buf))))
+                :as #'consult--buffer-pair)))
 
   (defun gb/consult--source-recentf-items ()
     (let ((ht (consult--buffer-file-hash))
@@ -166,16 +178,17 @@
              :items #'gb/consult--source-recentf-items)
 
   (defun my-consult-buffer (here)
-    "Switch in the last editing window from a popup, or HERE with a prefix."
+    "From a dedicated window, switch in the last non-dedicated window.
+With a prefix argument HERE, run Consult in the selected window."
     (interactive "P")
-    (if-let* ((popup (and (not here) (bound-and-true-p popper-mode)
-                          (assq (selected-window) popper-open-popup-alist)))
+    (if-let* ((origin (selected-window))
+              ((and (not here) (window-dedicated-p origin)))
               (target (get-mru-window nil nil t t)))
         (progn
           (select-window target)
           (condition-case err
               (consult-buffer)
-            (quit (when (window-live-p (car popup)) (select-window (car popup)))
+            (quit (when (window-live-p origin) (select-window origin))
                   (signal (car err) (cdr err)))))
       (consult-buffer)))
 
@@ -219,75 +232,17 @@
   :config
   (which-key-mode))
 
-(use-package popper
-  :bind (("C-." . popper-toggle)
-         ("C-M-`" . popper-toggle-type))
-  :init
-  (setq popper-reference-buffers
-        `("\\*Messages\\*$" "\\*Warnings\\*$"
-          ,(rx buffer-start "*Process List*" buffer-end)
-          ,(rx buffer-start "*inferior-lisp*")
-          ,(rx buffer-start "*slime-events*" buffer-end)
-          ,(rx buffer-start "*slime-source*" buffer-end)
-          ,(rx buffer-start "*slime-repl" (or space "*"))
-          ,(rx buffer-start "*sldb" (or space "*"))
-	  ,(rx buffer-start "*Ido Completions*" buffer-end)
-          help-mode compilation-mode slime-repl-mode sldb-mode slime-inspector-mode))
-  (setq popper-window-height
-        (lambda (win)
-          (fit-window-to-buffer win
-                                (floor (frame-height) 3)
-                                (floor (frame-height) 4))))
-  (popper-mode 1)
+(use-package popper-x
+  :ensure popper
+  :custom
+  (popper-x-exclude-buffers
+   (list (rx buffer-start "*scratch*" buffer-end)))
+  (popper-x-noisy-buffers
+   (list (rx buffer-start "*"
+             (or "Messages*" "Warnings*" "EGLOT " "inferior-lisp*"
+                 "slime-events*" "slime-compilation*"))))
   :config
-  ;; Keep the last closed popup first, even when new buffers have no display time.
-  (defun my-popper-refresh ()
-    (let ((previous popper-buried-popup-alist))
-      (setq popper-buried-popup-alist nil)
-      (popper--find-buried-popups)
-      (dolist (group popper-buried-popup-alist)
-        (let ((old (alist-get (car group) previous nil nil #'equal))
-              (new (cdr group)))
-          (setcdr group (append (seq-filter (lambda (p) (rassq (cdr p) new)) old)
-                                (seq-remove (lambda (p) (rassq (cdr p) old)) new)))))))
-
-  (defun my-popper-refresh-on-open (&rest _)
-    (unless popper-open-popup-alist (my-popper-refresh)))
-  (advice-add 'popper-toggle :before #'my-popper-refresh-on-open)
-
-  ;; Direct displays (e.g. C-c C-z) bypass popper-toggle.
-  (defun my-popper-refresh-direct-display (&rest _)
-    (unless (memq this-command '(popper-toggle popper-cycle popper-cycle-backwards))
-      (my-popper-refresh)))
-  (advice-add 'popper-select-popup-at-bottom :after #'my-popper-refresh-direct-display)
-
-  (defun my-popper-window-command (command)
-    (when (assq (selected-window) popper-open-popup-alist)
-      ;; Popper hides all visible popups when there's nothing to cycle to.
-      (let ((group (when popper-group-function (funcall popper-group-function))))
-        (if (alist-get group popper-buried-popup-alist nil nil #'equal)
-            command
-          #'ignore))))
-  ;; C-[ is ESC. Decode it before Meta prefix lookup on graphical terminals.
-  (defun my-popper-decode-bracket (frame)
-    (with-selected-frame frame
-      (when (display-graphic-p)
-        (define-key input-decode-map [27]
-                    '(menu-item "" [popper-back]
-                      :filter (lambda (key)
-                                (when (and popper-mode
-                                           (assq (selected-window) popper-open-popup-alist))
-                                  key)))))))
-  (add-hook 'after-make-frame-functions #'my-popper-decode-bracket)
-  (mapc #'my-popper-decode-bracket (frame-list))
-  (let ((map (make-sparse-keymap)))
-    (dolist (key '("<popper-back>" "M-[" "M-{"))
-      (define-key map (kbd key)
-                  '(menu-item "" popper-cycle-backwards :filter my-popper-window-command)))
-    (dolist (key '("C-]" "M-]" "M-}"))
-      (define-key map (kbd key)
-                  '(menu-item "" popper-cycle :filter my-popper-window-command)))
-    (add-to-list 'minor-mode-map-alist (cons 'popper-mode map))))
+  (popper-x-mode 1))
 
 (use-package treesit
   :ensure nil
