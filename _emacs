@@ -165,8 +165,22 @@
   (plist-put consult-source-recent-file
              :items #'gb/consult--source-recentf-items)
 
+  (defun my-consult-buffer (here)
+    "Switch in the last editing window from a popup, or HERE with a prefix."
+    (interactive "P")
+    (if-let* ((popup (and (not here) (bound-and-true-p popper-mode)
+                          (assq (selected-window) popper-open-popup-alist)))
+              (target (get-mru-window nil nil t t)))
+        (progn
+          (select-window target)
+          (condition-case err
+              (consult-buffer)
+            (quit (when (window-live-p (car popup)) (select-window (car popup)))
+                  (signal (car err) (cdr err)))))
+      (consult-buffer)))
+
   :bind (
-	 ("C-x b" . consult-buffer)
+	 ("C-x b" . my-consult-buffer)
 	 ("M-g g" . consult-goto-line)
 	 ("M-g M-g" . consult-goto-line)
 	 ))
