@@ -9,6 +9,11 @@
 (require 'dev (expand-file-name
                "dev.el" (file-name-directory (or load-file-name buffer-file-name))))
 
+(define-minor-mode dev-py-repl-keys-mode
+  "Make the project's SLIME REPL accessible from every buffer."
+  :global t
+  :keymap (define-keymap "C-c C-z" #'slime-switch-to-output-buffer))
+
 (defun dev-py-enable ()
   "Switch on the Python development setup."
   (interactive)
@@ -28,7 +33,13 @@
                (delq #'dev-py--tree-ignore-p treemacs-ignored-file-predicates)))))
     (when (require 'doom-modeline-env nil t)
       (dev-set 'doom-modeline-env-python-command #'my/modeline-python-command))
-    (when (my/swanky-python-available-p)
+    (if (not (my/swanky-python-available-p))
+        (when (bound-and-true-p project-x-current)
+          (display-warning 'dev-py
+                           (if (executable-find "uv")
+                               (format "Swanky checkout missing: %s" my/swanky-python-dir)
+                             "Cannot start Swanky: uv is not on PATH")
+                           :error))
       (dev-py--slime-hooks-on)
       (require 'slime-presentations)
       ;; SLIME attaches this map to live objects, including REPL results.
@@ -69,7 +80,12 @@
                       #'my/slime-py-open-after-dot)
       (dev-add-advice 'slime-py-open-paren :around
                       #'my/slime-py-plain-paren-in-eglot)
-      (dev-on-disable #'dev-py--slime-shutdown))))
+      (dev-add-advice 'slime-attempt-connection :around #'dev-py--slime-poll)
+      (dev-add-advice 'slime-set-connection-info :around #'dev-py--slime-connected)
+      (dev-on-disable #'dev-py--slime-shutdown)
+      (when (bound-and-true-p project-x-current)
+        (dev-global-mode 'dev-py-repl-keys-mode)
+        (dev-py--start-slime)))))
 
 ;;; File tree
 
@@ -441,10 +457,11 @@ With a prefix argument, open the full SLIME help page instead."
                                               (copy-sequence (default-value hook)))))
                             dev-py--slime-hook-names)))
         ;; Load SLIME and its contribs now, so Python buffers get SLIME's
-        ;; keys from the start. slime-star's files predate Emacs 31's
-        ;; "missing lexical-binding cookie" warning; silence it for this
-        ;; load only.
-        (let ((warning-inhibit-types '((files missing-lexbind-cookie))))
+        ;; keys from the start. Keep slime-star's obsolete macro and missing
+        ;; lexical-binding warnings out of the way during this load.
+        (let ((warning-inhibit-types '((files missing-lexbind-cookie)))
+              (warning-minimum-level :error)
+              (inhibit-message t))
           (require 'slime)
           (slime-setup))
         (setq dev-py--slime-hooks
@@ -462,15 +479,61 @@ With a prefix argument, open the full SLIME help page instead."
        (dolist (function functions)
          (remove-hook hook function))))))
 
+;; SLIME pops up the inferior process immediately, then the REPL in an
+;; asynchronous callback.  Keep both hidden only for the project launch.
+(defvar dev-py--starting-process nil
+  "The project's inferior process until SLIME initializes its connection.")
+(defvar slime-inferior-process-start-hook)
+
+(defun dev-py--start-slime ()
+  "Start the project's usual Swanky session without displaying it."
+  (unless (or (slime-connected-p) slime-connect-retry-timer
+              (get-buffer-process "*inferior-lisp*"))
+    (let ((slime-inferior-process-start-hook
+           (cons (lambda ()
+                   (setq dev-py--starting-process (get-buffer-process (current-buffer))))
+                 slime-inferior-process-start-hook))
+          (display-buffer-overriding-action '(display-buffer-no-window (allow-no-window . t))))
+      (condition-case err
+          (save-current-buffer (slime 'uv-swanky))
+        (error (display-warning 'dev-py (error-message-string err) :error))))))
+
+(defun dev-py--slime-poll (poll process &rest args)
+  "Silence SLIME's port polling, but show the process log on failure."
+  (if (not (eq process dev-py--starting-process))
+      (apply poll process args)
+    (if (process-live-p process)
+        (let ((inhibit-message t)) (apply poll process args))
+      (slime-cancel-connect-retry-timer)
+      (setq dev-py--starting-process nil)
+      (when-let* ((buffer (process-buffer process))) (display-buffer buffer))
+      (message "Swanky failed to start (exit status %s)" (process-exit-status process)))))
+
+(defun dev-py--slime-connected (setup connection info)
+  "Initialize the project REPL without selecting it or announcing success."
+  (if (and dev-py--starting-process
+           (eq (slime-inferior-process connection) dev-py--starting-process))
+      (let ((inhibit-message t)
+            (display-buffer-overriding-action '(display-buffer-no-window (allow-no-window . t))))
+        (setq dev-py--starting-process nil)
+        (save-current-buffer (funcall setup connection info)))
+    (funcall setup connection info)))
+
 (defun dev-py--slime-shutdown ()
   "Disconnect SLIME, kill its buffers and take it out of the buffers left."
-  (ignore-errors (slime-disconnect-all))
+  (when dev-py--starting-process
+    (slime-cancel-connect-retry-timer)
+    (setq dev-py--starting-process nil))
+  ;; A synchronous eval can leave a zero-delay read queued for the old socket.
+  (cancel-function-timers #'slime-process-available-input)
+  (let ((inhibit-message t))
+    (ignore-errors (slime-disconnect-all)))
   (let ((kill-buffer-query-functions nil))
     (dolist (buffer (buffer-list))
       (when (buffer-live-p buffer)
         (if (string-match-p "\\`\\*\\(slime\\|inferior-lisp\\|sldb\\)"
                             (buffer-name buffer))
-            (kill-buffer buffer)
+            (let ((inhibit-message t)) (kill-buffer buffer))
           (with-current-buffer buffer
             (dolist (mode '(slime-autodoc-mode slime-editing-mode slime-mode))
               (when (and (boundp mode) (symbol-value mode))
