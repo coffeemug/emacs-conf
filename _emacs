@@ -224,6 +224,27 @@
                                 (floor (frame-height) 4))))
   (popper-mode 1)
   :config
+  ;; Keep the last closed popup first, even when new buffers have no display time.
+  (defun my-popper-refresh ()
+    (let ((previous popper-buried-popup-alist))
+      (setq popper-buried-popup-alist nil)
+      (popper--find-buried-popups)
+      (dolist (group popper-buried-popup-alist)
+        (let ((old (alist-get (car group) previous nil nil #'equal))
+              (new (cdr group)))
+          (setcdr group (append (seq-filter (lambda (p) (rassq (cdr p) new)) old)
+                                (seq-remove (lambda (p) (rassq (cdr p) old)) new)))))))
+
+  (defun my-popper-refresh-on-open (&rest _)
+    (unless popper-open-popup-alist (my-popper-refresh)))
+  (advice-add 'popper-toggle :before #'my-popper-refresh-on-open)
+
+  ;; Direct displays (e.g. C-c C-z) bypass popper-toggle.
+  (defun my-popper-refresh-direct-display (&rest _)
+    (unless (memq this-command '(popper-toggle popper-cycle popper-cycle-backwards))
+      (my-popper-refresh)))
+  (advice-add 'popper-select-popup-at-bottom :after #'my-popper-refresh-direct-display)
+
   (defun my-popper-window-command (command)
     (when (assq (selected-window) popper-open-popup-alist)
       ;; Popper hides all visible popups when there's nothing to cycle to.

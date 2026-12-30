@@ -80,12 +80,18 @@
                       #'my/slime-py-open-after-dot)
       (dev-add-advice 'slime-py-open-paren :around
                       #'my/slime-py-plain-paren-in-eglot)
+      ;; SLIME shows the inferior process at launch and the REPL on connection.
+      (dev-add-advice 'slime-start :around #'dev-py--slime-start)
       (dev-add-advice 'slime-attempt-connection :around #'dev-py--slime-poll)
-      (dev-add-advice 'slime-set-connection-info :around #'dev-py--slime-connected)
+      (dev-add-advice 'slime-hide-inferior-lisp-buffer :override #'ignore)
       (dev-on-disable #'dev-py--slime-shutdown)
       (when (bound-and-true-p project-x-current)
         (dev-global-mode 'dev-py-repl-keys-mode)
-        (dev-py--start-slime)))))
+        (unless (or (slime-connected-p) slime-connect-retry-timer
+                    (get-buffer-process "*inferior-lisp*"))
+          (condition-case err
+              (slime 'uv-swanky)
+            (error (display-warning 'dev-py (error-message-string err) :error))))))))
 
 ;;; File tree
 
@@ -479,51 +485,22 @@ With a prefix argument, open the full SLIME help page instead."
        (dolist (function functions)
          (remove-hook hook function))))))
 
-;; SLIME pops up the inferior process immediately, then the REPL in an
-;; asynchronous callback.  Keep both hidden only for the project launch.
-(defvar dev-py--starting-process nil
-  "The project's inferior process until SLIME initializes its connection.")
-(defvar slime-inferior-process-start-hook)
-
-(defun dev-py--start-slime ()
-  "Start the project's usual Swanky session without displaying it."
-  (unless (or (slime-connected-p) slime-connect-retry-timer
-              (get-buffer-process "*inferior-lisp*"))
-    (let ((slime-inferior-process-start-hook
-           (cons (lambda ()
-                   (setq dev-py--starting-process (get-buffer-process (current-buffer))))
-                 slime-inferior-process-start-hook))
-          (display-buffer-overriding-action '(display-buffer-no-window (allow-no-window . t))))
-      (condition-case err
-          (save-current-buffer (slime 'uv-swanky))
-        (error (display-warning 'dev-py (error-message-string err) :error))))))
+(defun dev-py--slime-start (start &rest args)
+  "Launch Swanky without displaying the inferior process buffer."
+  (let ((display-buffer-overriding-action '(display-buffer-no-window (allow-no-window . t))))
+    (save-current-buffer (apply start args))))
 
 (defun dev-py--slime-poll (poll process &rest args)
   "Silence SLIME's port polling, but show the process log on failure."
-  (if (not (eq process dev-py--starting-process))
-      (apply poll process args)
-    (if (process-live-p process)
-        (let ((inhibit-message t)) (apply poll process args))
-      (slime-cancel-connect-retry-timer)
-      (setq dev-py--starting-process nil)
-      (when-let* ((buffer (process-buffer process))) (display-buffer buffer))
-      (message "Swanky failed to start (exit status %s)" (process-exit-status process)))))
-
-(defun dev-py--slime-connected (setup connection info)
-  "Initialize the project REPL without selecting it or announcing success."
-  (if (and dev-py--starting-process
-           (eq (slime-inferior-process connection) dev-py--starting-process))
-      (let ((inhibit-message t)
-            (display-buffer-overriding-action '(display-buffer-no-window (allow-no-window . t))))
-        (setq dev-py--starting-process nil)
-        (save-current-buffer (funcall setup connection info)))
-    (funcall setup connection info)))
+  (if (process-live-p process)
+      (let ((inhibit-message t)) (apply poll process args))
+    (slime-cancel-connect-retry-timer)
+    (when-let* ((buffer (process-buffer process))) (display-buffer buffer))
+    (message "Swanky failed to start (exit status %s)" (process-exit-status process))))
 
 (defun dev-py--slime-shutdown ()
   "Disconnect SLIME, kill its buffers and take it out of the buffers left."
-  (when dev-py--starting-process
-    (slime-cancel-connect-retry-timer)
-    (setq dev-py--starting-process nil))
+  (slime-cancel-connect-retry-timer)
   ;; A synchronous eval can leave a zero-delay read queued for the old socket.
   (cancel-function-timers #'slime-process-available-input)
   (let ((inhibit-message t))
