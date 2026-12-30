@@ -60,7 +60,7 @@ to ordinary status.  BUFFER may be a buffer object or its name."
 (defvar popper-x--include-logs nil)
 
 (defun popper-x--log-indicator ()
-  (propertize (if popper-x--include-logs " +N" " -N")
+  (propertize (if popper-x--include-logs " Noisy" "")
               'face 'mode-line-emphasis
               'help-echo "M-' toggles noisy buffers in popup cycling"))
 
@@ -79,9 +79,7 @@ to ordinary status.  BUFFER may be a buffer object or its name."
   "Toggle noisy buffers in popup cycling for this session."
   (interactive)
   (setq popper-x--include-logs (not popper-x--include-logs))
-  (force-mode-line-update t)
-  (message "Popper cycling %s noisy buffers"
-           (if popper-x--include-logs "includes" "skips")))
+  (force-mode-line-update t))
 
 (defun popper-x--cycle-candidate-p (popup)
   (when-let* ((name (buffer-name (cdr popup))))
