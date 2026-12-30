@@ -73,6 +73,7 @@
       (when (fboundp 'slime-star-display-eval-result)
         (dev-add-advice 'slime-star-display-eval-result :before-while #'stringp))
       (dev-add-advice 'slime-eval :around #'my/slime-finish-request)
+      (dev-add-advice 'slime-y-or-n-p :around #'dev-py--auto-load-module)
       (dev-add-advice 'slime-repl-set-package :around #'dev-py--switch-module)
       (dev-add-advice 'slime-sync-package-and-default-directory :before
                       #'dev-py--load-module-before-sync)
@@ -254,6 +255,16 @@
              (push (cons (string-join parts ".") file) modules)))))
      files)
     modules))
+
+(defun dev-py--auto-load-module (ask thread tag question)
+  "Accept Swanky's module import prompt and pass other questions to ASK."
+  (if (and (let ((case-fold-search nil))
+             (string-match-p (rx string-start "load module "
+                                 (+ (not (any space "?"))) "?" string-end)
+                             question))
+           (equal (slime-lisp-implementation-name) "python"))
+      (slime-dispatch-event `(:emacs-return ,thread ,tag t))
+    (funcall ask thread tag question)))
 
 (defun dev-py--load-module-before-sync ()
   "Import the current Python file before SLIME checks whether its package exists."
