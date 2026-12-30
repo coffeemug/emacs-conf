@@ -43,16 +43,17 @@
          (lambda () (define-key slime-inspector-mode-map "," previous))))
       ;; C-c C-c is SLIME's compile-defun, which swanky-python doesn't
       ;; implement; in Python buffers make it evaluate the definition instead.
-      (let ((previous (lookup-key python-base-mode-map
-                                  [remap slime-compile-defun])))
-        (define-key python-base-mode-map [remap slime-compile-defun]
-                    #'slime-eval-defun)
-        (dev-on-disable
-         (lambda () (define-key python-base-mode-map
-                                [remap slime-compile-defun] previous))))
+      ;; C-c ~ should switch modules without changing Python's working directory.
+      (pcase-dolist (`(,key . ,command)
+                     '(([remap slime-compile-defun] . slime-eval-defun)
+                       ([remap slime-sync-package-and-default-directory] . my/slime-sync-package)))
+        (let ((previous (lookup-key python-base-mode-map key)))
+          (define-key python-base-mode-map key command)
+          (dev-on-disable
+           (lambda () (define-key python-base-mode-map key previous)))))
       ;; The completion popup in the REPL too.
       (dev-add-hook 'slime-repl-mode-hook #'corfu-mode)
-      (dev-add-hook 'slime-repl-mode-hook #'dev-py--repl-whole-cursor-line)
+      (dev-add-hook 'slime-repl-mode-hook #'dev-py--repl-display)
       ;; SLIME adds its own signature display to Python buffers when it loads
       ;; into them; put the echo-area order from dev.el back afterwards.
       (dev-add-hook 'slime-autodoc-mode-hook #'my/eglot-eldoc-order 90)
@@ -80,13 +81,14 @@
   "Say whether treemacs should leave out FILENAME; see above."
   (string= filename "__pycache__"))
 
-;;; REPL scrolling
+;;; REPL display
 
 ;; `pixel-scroll-precision-mode' (on in the init file) lets the line the
 ;; cursor is on stay cut off at the bottom of a window. In the REPL that is
 ;; the line being typed, whenever the window is not a whole number of lines
 ;; tall. Ask for the whole line there.
-(defun dev-py--repl-whole-cursor-line ()
+(defun dev-py--repl-display ()
+  (face-remap-add-relative 'slime-repl-output-face 'default)
   (setq-local make-cursor-line-fully-visible t))
 
 ;;; Python attribute completion
@@ -241,6 +243,12 @@
       (unless (slime-eval `(cl:packagep (swank::guess-package ,file)))
         (slime-eval `(swank:load-file ,file))))))
 
+(defun my/slime-sync-package ()
+  "Switch the REPL to the current Python module without changing directory."
+  (interactive)
+  (dev-py--load-module-before-sync)
+  (slime-repl-set-package (slime-current-package)))
+
 (defvar vertico-sort-override-function)
 (defvar dev-py--module-history nil
   "Minibuffer history for Swanky's package switcher, saved by Savehist.")
@@ -285,7 +293,10 @@
 (defun my/uv-swanky-options ()
   "Start uv in the active project even when SLIME is launched from scratch."
   (let ((project (bound-and-true-p project-x-current)))
-    `(("uv" "run" "--with-editable" ,my/swanky-python-dir "python")
+    ;; Swanky sends its startup code over stdin.  With -c, __main__ has no
+    ;; __file__, so multiprocessing workers won't try to reload "<stdin>".
+    `(("uv" "run" "--with-editable" ,my/swanky-python-dir
+       "python" "-c" "import sys; exec(sys.stdin.read())")
       ,@(when project
           (list :directory (expand-file-name (project-root project)))))))
 
