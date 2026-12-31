@@ -265,7 +265,11 @@ With a prefix argument HERE, run Consult in the selected window."
         (when-let* ((window (eldoc-doc-buffer t)))
           (select-window window))
       (call-interactively #'display-local-help)))
-  (keymap-global-set "C-h ." #'my/docs-at-point))
+  (keymap-global-set "C-h ." #'my/docs-at-point)
+
+  :config
+  ;; The idle timer can fire between mouse-down and mouse-up.
+  (eldoc-add-command 'mouse-drag-region))
 
 (use-package slime-repl
   :ensure nil

@@ -64,6 +64,7 @@
     ;; it on in other places of their own (dev-py.el: the SLIME REPL).
     (dev-add-hook 'eglot-managed-mode-hook #'my/corfu-follow-eglot)
     (dev-add-hook 'eglot-managed-mode-hook #'my/eglot-eldoc-order 90)
+    (dev-add-hook 'pre-redisplay-functions #'my/eglot-symbol-highlights)
     (dev-add-hook 'pre-redisplay-functions #'my/eglot-highlight-hints)
     (dev-add-hook 'before-save-hook #'corfu-quit)
     (dev-global-mode 'corfu-popupinfo-mode)
@@ -171,6 +172,21 @@
   (add-to-list 'corfu-margin-formatters #'nerd-icons-corfu-formatter))
 
 ;;; Eglot
+
+(defun my/eglot-symbol-highlights (_window)
+  "Show Eglot highlights only for the symbol at point without a selection."
+  (when (bound-and-true-p eglot--managed-mode)
+    ;; After a click, the overlays can still belong to the previous symbol.
+    (let ((face (and (not (use-region-p))
+                     (seq-some (lambda (ov)
+                                 (and (eq (overlay-buffer ov) (current-buffer))
+                                      (<= (overlay-start ov) (point) (overlay-end ov))))
+                               eglot--highlights)
+                     'eglot-highlight-symbol-face)))
+      (dolist (ov eglot--highlights)
+        (when (and (eq (overlay-buffer ov) (current-buffer))
+                   (not (eq (overlay-get ov 'face) face)))
+          (overlay-put ov 'face face))))))
 
 ;; Inlay hints are display strings, so they don't inherit the line overlay.
 (defvar-local my/eglot-highlighted-hints nil)
