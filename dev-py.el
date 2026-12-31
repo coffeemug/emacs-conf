@@ -22,6 +22,7 @@
     (dev-enable)
     (dev-add-advice 'corfu--sort-function :around #'my/corfu-sort-after-dot)
     (push 'dev-py dev--active)
+    (dev-py--bind-tabs)
     (dev-add-hook 'python-base-mode-hook #'my/python-eglot-ensure)
     (dev-set 'eldoc-display-functions
              (cl-substitute #'my/python-eldoc-echo #'eldoc-display-in-echo-area
@@ -96,6 +97,66 @@
           (condition-case err
               (slime 'uv-swanky)
             (error (display-warning 'dev-py (error-message-string err) :error))))))))
+
+;;; Python indentation
+
+(defun dev-py--bind-tabs ()
+  ;; The SLIME REPL also inherits python-base-mode-map.
+  (require 'python)
+  (dolist (map (list python-mode-map python-ts-mode-map))
+    (keymap-set map "TAB" #'dev-py-tab)
+    (keymap-set map "<backtab>" #'dev-py-backtab)
+    (dev-on-disable
+     (lambda ()
+       (keymap-unset map "TAB" t)
+       (keymap-unset map "<backtab>" t)))))
+
+(defun dev-py--next-indent (backward &optional minimum)
+  "Cycle through Python indentation levels at point, respecting MINIMUM."
+  (let* ((here (current-indentation))
+         (levels (seq-filter (lambda (n) (>= n (or minimum 0)))
+                             (python-indent-calculate-levels)))
+         (ordered (if backward (reverse levels) levels)))
+    (or (seq-find (lambda (n) (if backward (< n here) (> n here))) ordered)
+        (car ordered) here)))
+
+(defun dev-py--cycle-region (backward)
+  "Move selected lines together, cycling from the first nonblank line."
+  (let ((deactivate-mark nil)
+        (end (region-end))
+        start leftmost)
+    (save-excursion
+      (goto-char (region-beginning))
+      (beginning-of-line)
+      (while (< (point) end)
+        (back-to-indentation)
+        (unless (eolp)
+          (unless start
+            (setq start (line-beginning-position) leftmost (current-column)))
+          (setq leftmost (min leftmost (current-column))))
+        (forward-line 1))
+      (when start
+        (goto-char start)
+        (let* ((here (current-indentation))
+               ;; A later line may be further left.  Never flatten the block.
+               (minimum (- here leftmost))
+               (delta (- (dev-py--next-indent backward minimum) here)))
+          (unless (zerop delta)
+            (indent-rigidly start end delta)))))))
+
+(defun dev-py-tab (&optional backward)
+  "Cycle indentation in a region or leading whitespace, otherwise complete."
+  (interactive)
+  (cond ((use-region-p) (dev-py--cycle-region backward))
+        ((<= (current-column) (current-indentation))
+         (indent-line-to (dev-py--next-indent backward))
+         (back-to-indentation))
+        (t (completion-at-point))))
+
+(defun dev-py-backtab ()
+  "Like `dev-py-tab', cycling indentation in reverse."
+  (interactive)
+  (dev-py-tab t))
 
 ;;; REPL display
 
