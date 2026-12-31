@@ -26,6 +26,30 @@
 ;;; Diagnostics
 
 (defvar-local dev-py-ruff--process nil)
+(defvar-local dev-py-ruff--completing nil)
+(defvar-local dev-py-ruff--pending nil)
+
+(defun dev-py-ruff--popup-shown (&rest _)
+  (when (memq #'dev-py-ruff--lint flymake-diagnostic-functions)
+    (setq dev-py-ruff--completing t)))
+
+(defun dev-py-ruff--popup-closed (buffer)
+  ;; Corfu can tear down after switching to a different buffer.
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when dev-py-ruff--completing
+        (setq dev-py-ruff--completing nil)
+        (when-let* ((report dev-py-ruff--pending))
+          (setq dev-py-ruff--pending nil)
+          (when (and flymake-mode (memq #'dev-py-ruff--lint flymake-diagnostic-functions))
+            (dev-py-ruff--lint report)))))))
+
+(defun dev-py-ruff--basedpyright-active-p ()
+  (and (bound-and-true-p eglot--managed-mode)
+       (memq #'eglot-flymake-backend flymake-diagnostic-functions)
+       (when-let* ((server (eglot-current-server)))
+         (and (jsonrpc-running-p server)
+              (equal (plist-get (eglot--server-info server) :name) "basedpyright")))))
 
 (defun dev-py-ruff--diagnostic (item)
   (let* ((code (or (plist-get item :code) "invalid-syntax"))
@@ -35,7 +59,9 @@
          (type (cond ((member code '("invalid-syntax" "F821" "F822" "F823")) :error)
                      ((string-match-p "\\`\\(I\\|UP\\|SIM\\|RUF\\)[0-9]" code) :note)
                      (t :warning))))
-    (when region
+    (when (and region
+               (not (and (equal code "invalid-syntax")
+                         (dev-py-ruff--basedpyright-active-p))))
       (flymake-make-diagnostic (current-buffer) (car region) (cdr region)
                                type (format "Ruff: %s %s" code (plist-get item :message))))))
 
@@ -59,6 +85,13 @@
 (defun dev-py-ruff--lint (report &rest _)
   "Check unsaved text without blocking Emacs or publishing stale results."
   (dev-py-ruff--cancel)
+  ;; Keep the previous overlays until completion ends. Reporting nil would
+  ;; clear them. Only the latest Flymake callback is still valid.
+  (if dev-py-ruff--completing
+      (setq dev-py-ruff--pending report)
+    (dev-py-ruff--run report)))
+
+(defun dev-py-ruff--run (report)
   (let* ((source (current-buffer))
          (tick (buffer-chars-modified-tick))
          (chunks nil)
@@ -77,9 +110,11 @@
                (with-current-buffer source
                  (when (eq proc dev-py-ruff--process)
                    (setq dev-py-ruff--process nil)
-                   (when (= tick (buffer-chars-modified-tick))
-                     (funcall report (dev-py-ruff--results
-                                      (apply #'concat (nreverse chunks))))))))))))
+                   ;; A popup may have opened while Ruff was running.
+                   (cond (dev-py-ruff--completing (setq dev-py-ruff--pending report))
+                         ((= tick (buffer-chars-modified-tick))
+                          (funcall report (dev-py-ruff--results
+                                           (apply #'concat (nreverse chunks)))))))))))))
     (setq dev-py-ruff--process proc)
     (save-restriction
       (widen)
@@ -168,6 +203,7 @@
     (with-current-buffer buffer
       (when (memq #'dev-py-ruff--save before-save-hook)
         (dev-py-ruff--cancel)
+        (setq dev-py-ruff--completing nil dev-py-ruff--pending nil)
         (remove-hook 'before-save-hook #'dev-py-ruff--save t)
         (remove-hook 'kill-buffer-hook #'dev-py-ruff--cancel t)
         (remove-hook 'flymake-diagnostic-functions #'dev-py-ruff--lint t)
@@ -176,7 +212,12 @@
                (flymake-mode -1))
               (flymake-mode (flymake-start)))))))
 
+(defun dev-py-ruff--watch-corfu ()
+  (dev-add-advice 'corfu--popup-show :after #'dev-py-ruff--popup-shown)
+  (dev-add-advice 'corfu--teardown :after #'dev-py-ruff--popup-closed))
+
 (defun dev-py-ruff-enable ()
+  (dev-py-ruff--watch-corfu)
   (dev-on-disable #'dev-py-ruff--disable)
   (dev-add-hook 'python-base-mode-hook #'dev-py-ruff--setup 90)
   (dev-add-hook 'eglot-managed-mode-hook #'dev-py-ruff--setup)
