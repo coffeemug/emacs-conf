@@ -69,6 +69,9 @@
     (dev-add-hook 'before-save-hook #'corfu-quit)
     (dev-global-mode 'corfu-popupinfo-mode)
     (dev-global-mode 'corfu-history-mode)
+    (dev-add-advice 'corfu--make-buffer :filter-return #'my/corfu-row-spacing)
+    (dev-add-advice 'corfu--format-candidates :filter-args #'my/corfu-annotation-column)
+    (dev-add-advice 'nerd-icons-corfu-formatter :filter-return #'my/corfu-icon-padding)
     (dev-add-advice 'corfu-auto--post-command :around #'my/corfu-auto-after-dot)
     (dev-add-advice 'corfu--in-region-1 :around #'my/corfu-mark-manual-start)
     (dev-add-advice 'corfu--try-completion :around #'my/corfu-no-prefix-expansion)
@@ -104,6 +107,43 @@
 (defun my/corfu-follow-eglot ()
   "Turn the completion popup on while Eglot manages this buffer."
   (corfu-mode (if (eglot-managed-p) 1 -1)))
+
+(defun my/corfu-row-spacing (buffer)
+  "Space completion rows before Corfu measures the popup height."
+  (when (and (display-graphic-p) (equal (buffer-name buffer) " *corfu*"))
+    (with-current-buffer buffer
+      (setq-local line-spacing 4)
+      ;; The scrollbar sits in the fringe, including the padding beside it.
+      (setf (alist-get 'fringe face-remapping-alist) '(corfu-default fringe)
+            ;; Thumb rows use their own bitmap faces. Keep the thumb's
+            ;; foreground and fill the rest of the row with its background.
+            (alist-get 'corfu--bar face-remapping-alist)
+            `((:background ,(face-background 'corfu-default nil t)) corfu--bar)
+            (alist-get 'corfu--cbar face-remapping-alist)
+            `((:background ,(face-background 'corfu-current nil t)) corfu--cbar))))
+  buffer)
+
+(defun my/corfu-annotation-column (args)
+  "Left-align annotations with at least two spaces after the longest name."
+  (let* ((rows (car args))
+         (labels (mapcar (lambda (row) (string-trim (nth 2 row))) rows))
+         (width (apply #'max 0 (mapcar #'string-width labels))))
+    (if (zerop width) args
+      (list (cl-mapcar
+             (lambda (row label)
+               (list (car row) (cadr row)
+                     (concat "  " label (make-string (- width (string-width label)) 32))))
+             rows labels)))))
+
+(defvar nerd-icons-corfu--space)
+
+(defun my/corfu-icon-padding (formatter)
+  "Give graphical completion icons a full space on either side."
+  (if (and formatter (display-graphic-p))
+      (lambda (candidate)
+        (let ((nerd-icons-corfu--space " "))
+          (funcall formatter candidate)))
+    formatter))
 
 (defvar corfu-auto-commands)
 
@@ -142,7 +182,8 @@
 
   :custom
   (corfu-auto t)
-  (corfu-auto-delay 0.2)
+  (corfu-auto-delay 0)             ; Auto completion is restricted to dots.
+  (corfu-right-margin-width 1.25)
   (corfu-auto-prefix 2)
   (corfu-cycle t)
   (corfu-preselect 'first)          ; RET accepts the highlighted candidate
