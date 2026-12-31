@@ -62,7 +62,16 @@
   (when (boundp 'x-super-keysym)
     (setq x-super-keysym 'meta))
 
-  :bind (("C-o" . other-window))
+  (defun my/goto-definition-at-mouse (event)
+    "Run the clicked buffer's M-. command at EVENT."
+    (interactive "e")
+    (mouse-set-point event)
+    (let ((this-command (key-binding (kbd "M-."))))
+      (call-interactively this-command)))
+
+  :bind (("C-o" . other-window)
+         ([C-down-mouse-1] . ignore)
+         ([C-mouse-1] . my/goto-definition-at-mouse))
 
   ;; Specialize isearch
   :config
