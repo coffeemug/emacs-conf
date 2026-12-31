@@ -38,6 +38,7 @@
     (dev-py--enable-flymake-display)
     (dev-py-ruff-enable)
     (dev-py--bind-tabs)
+    (dev-py--enable-semantic-colors)
     (dev-add-hook 'python-base-mode-hook #'my/python-eglot-ensure)
     (dev-set 'eldoc-display-functions
              (cl-substitute #'my/python-eldoc-echo #'eldoc-display-in-echo-area
@@ -272,6 +273,32 @@
     (funcall default)))
 
 ;;; Eglot
+
+(defvar-local dev-py--semantic-remaps nil)
+
+(defun dev-py--semantic-colors ()
+  "Color Python symbols by kind, regardless of declaration or built-in status."
+  (when (and (derived-mode-p 'python-mode 'python-ts-mode)
+             (not dev-py--semantic-remaps))
+    (setq dev-py--semantic-remaps
+          (copy-tree '((eglot-semantic-namespace font-lock-builtin-face)
+                       (eglot-semantic-declaration (:inherit nil))
+                       (eglot-semantic-defaultLibrary (:inherit nil)))))
+    (setq-local face-remapping-alist
+                (append dev-py--semantic-remaps face-remapping-alist))))
+
+(defun dev-py--enable-semantic-colors ()
+  (dev-add-hook 'python-base-mode-hook #'dev-py--semantic-colors)
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer (dev-py--semantic-colors)))
+  (dev-on-disable
+   (lambda ()
+     (dolist (buffer (buffer-list))
+       (with-current-buffer buffer
+         (when dev-py--semantic-remaps
+           (dolist (entry dev-py--semantic-remaps)
+             (setq face-remapping-alist (delq entry face-remapping-alist)))
+           (setq dev-py--semantic-remaps nil)))))))
 
 ;; Python uses basedpyright (a pyright fork that also has docstrings for
 ;; C-implemented builtins). Install it with: uv tool install basedpyright
