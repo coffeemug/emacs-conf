@@ -257,27 +257,13 @@ With a prefix argument HERE, run Consult in the selected window."
   (eldoc-echo-area-use-multiline-p nil)   ; echo area: one line of docs
 
   :init
-  ;; C-h . toggles a docs panel at the bottom of the frame, a quarter of its
-  ;; height, with the full docs for the thing at the cursor. Focus moves into
-  ;; the panel; C-h . again or q closes it and returns to where you were.
-  (add-to-list 'display-buffer-alist
-               '("\\`\\*eldoc"
-                 (display-buffer-reuse-window display-buffer-in-side-window)
-                 (side . bottom)
-                 (window-height . 0.25)))
-
   (defun my/docs-at-point ()
-    "Toggle the docs panel for the thing at the cursor."
+    "Show documentation for the thing at point."
     (interactive)
-    (let ((panel (and (bound-and-true-p eldoc--doc-buffer)
-                      (buffer-live-p eldoc--doc-buffer)
-                      (get-buffer-window eldoc--doc-buffer))))
-      (cond (panel (quit-window nil panel))
-            ((bound-and-true-p eldoc-mode)
-             (eldoc-doc-buffer t)
-             (when-let* ((window (get-buffer-window eldoc--doc-buffer)))
-               (select-window window)))
-            (t (call-interactively #'display-local-help)))))
+    (if (bound-and-true-p eldoc-mode)
+        (when-let* ((window (eldoc-doc-buffer t)))
+          (select-window window))
+      (call-interactively #'display-local-help)))
   (keymap-global-set "C-h ." #'my/docs-at-point))
 
 (use-package python

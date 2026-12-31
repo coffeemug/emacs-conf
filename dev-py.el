@@ -374,45 +374,35 @@
 (defun my/python-docs-at-point (fallback)
   "Show Eglot hover docs when available.
 With a prefix argument, open the full SLIME help page instead."
-  (let ((panel (window-with-parameter 'my/python-docs)))
-    (cond
-     (panel (quit-window nil panel))
-     ((or (not (derived-mode-p 'python-base-mode 'slime-repl-mode))
-          (and (bound-and-true-p eldoc--doc-buffer)
-               (buffer-live-p eldoc--doc-buffer)
-               (get-buffer-window eldoc--doc-buffer)))
-      (funcall fallback))
-     (t
-      (let* ((hover (unless current-prefix-arg (my/python-hover)))
-             (text (and hover (ignore-errors (eglot--hover-info hover))))
-             (name (and (not text)
-                        (fboundp 'slime-py-help-symbol)
-                        (slime-connected-p)
-                        (equal (slime-lisp-implementation-name) "python")
-                        (slime-symbol-at-point)))
-             (display-buffer-overriding-action
-              '((display-buffer-in-side-window)
-                (side . bottom) (window-height . 0.25)
-                (window-parameters . ((my/python-docs . t))))))
-        (if text
-            ;; Keep this explicit request separate from ElDoc's idle updates.
-            (let ((buffer (get-buffer-create "*Python documentation*")))
-              (with-current-buffer buffer
-                (special-mode)
-                (visual-line-mode 1)
-                (let ((inhibit-read-only t))
-                  (erase-buffer)
-                  (insert text)
-                  (my/python-docs-indent)
-                  (goto-char (point-min))))
-              (pop-to-buffer buffer))
-          (if current-prefix-arg
-              (if name
-                  (slime-py-help-symbol name)
-                (user-error "SLIME help needs a connected Python session and a symbol at point"))
-            (unless (and name (ignore-errors (bufferp (slime-py-help-symbol name))))
-              (let ((display-buffer-overriding-action nil))
-                (funcall fallback))))))))))
+  (if (not (derived-mode-p 'python-base-mode 'slime-repl-mode))
+      (funcall fallback)
+    (let* ((hover (unless current-prefix-arg (my/python-hover)))
+           (text (and hover (ignore-errors (eglot--hover-info hover))))
+           (name (and (not text)
+                      (fboundp 'slime-py-help-symbol)
+                      (slime-connected-p)
+                      (equal (slime-lisp-implementation-name) "python")
+                      (slime-symbol-at-point))))
+      (cond
+       (text
+        ;; Keep this explicit request separate from ElDoc's idle updates.
+        (let ((buffer (get-buffer-create "*Python documentation*")))
+          (with-current-buffer buffer
+            (special-mode)
+            (visual-line-mode 1)
+            (let ((inhibit-read-only t))
+              (erase-buffer)
+              (insert text)
+              (my/python-docs-indent)
+              (goto-char (point-min))))
+          (pop-to-buffer buffer)))
+       (current-prefix-arg
+        (unless name
+          (user-error "SLIME help needs a connected Python session and a symbol at point"))
+        (slime-py-help-symbol name))
+       (t
+        (unless (and name (ignore-errors (bufferp (slime-py-help-symbol name))))
+          (funcall fallback)))))))
 
 ;; Completion-as-you-type (corfu) and SLIME's blocking requests get in each
 ;; other's way in two ways, both ending in "Reply to canceled synchronous

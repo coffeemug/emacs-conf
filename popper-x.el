@@ -3,7 +3,7 @@
 ;;; Commentary:
 ;; M-' hides or reopens the panel.  Inside it, M-j moves it between
 ;; bottom and right, M-[ and M-] cycle, and M-" includes or skips noisy buffers.
-;; Quitting a popup returns to the previous visit on the same frame.
+;; Quitting restores the previous panel state and refocuses the opening window.
 
 ;;; Code:
 
@@ -113,11 +113,21 @@ to ordinary status.  BUFFER may be a buffer object or its name."
     (popper-select-popup-at-bottom buffer alist)))
 
 (defun popper-x--display (buffer &optional alist)
-  (prog1 (popper-x--show buffer alist)
+  (let ((origin (selected-window))
+        (source (window-buffer)))
+    (popper-x--show buffer alist)
+    ;; Quitting can recreate the panel, so remember it symbolically.
+    (unless (and (eq origin (selected-window)) (eq source (window-buffer)))
+      (let ((origins (or (frame-parameter nil 'popper-x--origins)
+                         (make-hash-table :test 'eq :weakness 'key))))
+        (puthash (window-buffer) (if (eq origin (selected-window)) 'popup origin)
+                 origins)
+        (set-frame-parameter nil 'popper-x--origins origins)))
     ;; Direct displays (e.g. C-c C-z) bypass popper-toggle.
     (unless (memq this-command '(popper-toggle popper-cycle popper-cycle-backwards))
       (popper--update-popups)
-      (popper-x--refresh))))
+      (popper-x--refresh))
+    (selected-window)))
 
 ;;; Popup discovery and history
 
@@ -153,12 +163,15 @@ to ordinary status.  BUFFER may be a buffer object or its name."
         (setf (alist-get group popper-buried-popup-alist nil nil #'equal)
               (cons target (delq target buried)))))))
 
-;; Popper's cycle order includes buffers we've never seen.  Keep a
-;; separate, most-recent-first list of actual visits on each frame.
+;; Closing the panel ends its quit history.  Popper keeps a separate
+;; list of buried buffers for reopening and cycling.
 (defun popper-x--record-visit ()
+  (when (and (null popper-open-popup-alist)
+             (frame-parameter nil 'popper-x--history))
+    (set-frame-parameter nil 'popper-x--history nil)
+    (set-frame-parameter nil 'popper-x--origins nil))
   (dolist (popup popper-open-popup-alist)
-    (when (and (window-live-p (car popup))
-               (not (eq (cdr popup) popper-x--empty-buffer)))
+    (when (window-live-p (car popup))
       (let* ((frame (window-frame (car popup)))
              (history (frame-parameter frame 'popper-x--history)))
         (unless (eq (car history) (cdr popup))
@@ -178,16 +191,20 @@ to ordinary status.  BUFFER may be a buffer object or its name."
                       (and (eq action 'kill)
                            (eq (buffer-local-value 'major-mode buf) 'sldb-mode)))))
         (funcall quit window action)
-      (let ((previous (unless (eq buf popper-x--empty-buffer)
-                        (seq-find
-                         (lambda (b)
-                           (and (buffer-live-p b) (not (eq b buf))
-                                (popper-display-control-p b)))
-                         (frame-parameter nil 'popper-x--history)))))
+      (let* ((origins (frame-parameter nil 'popper-x--origins))
+             (origin (and origins (gethash buf origins)))
+             (previous (unless (eq buf popper-x--empty-buffer)
+                         (seq-find
+                          (lambda (b)
+                            (and (buffer-live-p b) (not (eq b buf))
+                                 (popper-display-control-p b)))
+                          (frame-parameter nil 'popper-x--history)))))
         (prog1 (funcall quit win 'kill)
           (unless (buffer-live-p buf)
             (when (buffer-live-p previous)
               (popper-x--show previous))
+            (when (window-live-p origin)
+              (select-window origin))
             (popper--update-popups)
             (popper-x--refresh)))))))
 
@@ -280,7 +297,8 @@ to ordinary status.  BUFFER may be a buffer object or its name."
   (setq emulation-mode-map-alists
         (delq 'popper-x--emulation-maps emulation-mode-map-alists))
   (dolist (frame (frame-list))
-    (set-frame-parameter frame 'popper-x--history nil))
+    (set-frame-parameter frame 'popper-x--history nil)
+    (set-frame-parameter frame 'popper-x--origins nil))
   ;; Popper caches automatic matches even after its rules change.
   (dolist (buf (buffer-list))
     (with-current-buffer buf

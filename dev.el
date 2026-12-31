@@ -129,6 +129,13 @@
   (let ((result (apply fn str table pred pt more)))
     (if (and my/corfu-manual-start (consp result)) (cons str pt) result)))
 
+(defun my/corfu-show-docs ()
+  "Show documentation for the selected completion candidate."
+  (interactive)
+  (unless (and (corfu-popupinfo--visible-p)
+               (eq corfu-popupinfo--function #'corfu-popupinfo--get-documentation))
+    (corfu-popupinfo-documentation)))
+
 (use-package corfu
   :defer t
 
@@ -142,6 +149,7 @@
 
   :config
   (add-to-list 'savehist-additional-variables 'corfu-history)
+  (add-to-list 'corfu-continue-commands #'my/corfu-show-docs)
 
   :bind
   (:map corfu-map
@@ -155,7 +163,7 @@
         ([return] . corfu-insert)
         ;; Docs for the highlighted candidate: the same key as docs at the
         ;; cursor outside the list.
-        ("C-h ." . corfu-popupinfo-toggle)))
+        ("C-h ." . my/corfu-show-docs)))
 
 (use-package nerd-icons-corfu
   :after corfu
