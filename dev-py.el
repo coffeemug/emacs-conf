@@ -26,6 +26,11 @@
     (dev-set 'eldoc-display-functions
              (cl-substitute #'my/python-eldoc-echo #'eldoc-display-in-echo-area
                             (default-value 'eldoc-display-functions)))
+    (dev-add-hook 'pre-command-hook #'my/python-hover-clear)
+    (let ((timer (run-with-timer 0.05 0.05 #'my/python-hover-update)))
+      (dev-on-disable (lambda ()
+                        (cancel-timer timer)
+                        (my/python-hover-clear))))
     (when (require 'doom-modeline-env nil t)
       (dev-set 'doom-modeline-env-python-command #'my/modeline-python-command))
     (if (not (my/swanky-python-available-p))

@@ -52,6 +52,73 @@
       (setq docs (cons (cons (car doc) props) (cdr docs)))))
   (eldoc-display-in-echo-area docs interactive))
 
+;;; Mouse hover
+
+(defvar my/python-hover-mouse nil)
+(defvar my/python-hover-target nil)
+(defvar my/python-hover-message nil)
+
+(defun my/python-hover-clear ()
+  "Cancel pending mouse help and restore point's ElDoc if still applicable."
+  (when (and my/python-hover-message
+             (equal (current-message) my/python-hover-message)
+             (not (active-minibuffer-window)))
+    (let ((message-log-max nil))
+      (if eldoc-last-message (message "%s" eldoc-last-message) (message nil))))
+  (setq my/python-hover-message nil
+        my/python-hover-target nil))
+
+(defun my/python-hover-symbol (mouse)
+  "Identify the Python symbol under MOUSE, leaving existing mouse help alone."
+  (pcase-let ((`(,frame ,x . ,y) mouse))
+    (when-let* ((x) (y) ((frame-live-p frame)) ((frame-focus-state frame))
+                ((not (or (active-minibuffer-window) this-command track-mouse)))
+                (pos (posn-at-x-y x y frame))
+                (win (posn-window pos))
+                ((window-live-p win))
+                (pt (posn-point pos))
+                ((not (or (posn-area pos) (posn-string pos)
+                          (mouse-posn-property pos 'help-echo)))))
+      (with-current-buffer (window-buffer win)
+        (when (and (derived-mode-p 'python-base-mode)
+                   (bound-and-true-p eglot--managed-mode) eldoc-mode)
+          (save-excursion
+            (goto-char pt)
+            (when (and (looking-at-p "\\sw\\|\\s_") (not (nth 8 (syntax-ppss))))
+              (skip-syntax-backward "w_")
+              (list win (current-buffer) (point) (buffer-chars-modified-tick)))))))))
+
+(defun my/python-hover-current-p (target)
+  "Return non-nil if TARGET is still active and under the mouse."
+  (and (eq target my/python-hover-target)
+       (equal target (my/python-hover-symbol (mouse-pixel-position)))))
+
+(defun my/python-hover-request (target)
+  "Ask only for hover text, keeping point's highlights and doc buffer intact."
+  (when (my/python-hover-current-p target)
+    (with-current-buffer (nth 1 target)
+      (save-excursion
+        (goto-char (nth 2 target))
+        (eglot-hover-eldoc-function
+         (lambda (text &rest props)
+           (when (and text (my/python-hover-current-p target))
+             (let (eldoc-last-message)
+               (my/python-eldoc-echo
+                (list `(,text :origin eglot-hover-eldoc-function ,@props)) t)
+               (setq my/python-hover-message eldoc-last-message)))))))))
+
+(defun my/python-hover-update ()
+  "Wait for a brief pause on a symbol without enabling global mouse tracking."
+  (let ((mouse (mouse-pixel-position)))
+    (unless (equal mouse my/python-hover-mouse)
+      (setq my/python-hover-mouse mouse)
+      (let ((target (my/python-hover-symbol mouse)))
+        (unless (equal target my/python-hover-target)
+          (my/python-hover-clear)
+          (when target
+            (setq my/python-hover-target target)
+            (run-at-time 0.1 nil #'my/python-hover-request target)))))))
+
 ;;; Documentation sources
 
 (defun my/python-hover ()
