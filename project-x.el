@@ -190,6 +190,7 @@ Asks about unsaved files first; quitting there leaves everything as it was."
 ;;; Keys
 
 (keymap-global-set "C-x C-f" #'project-x-find-file)
+(keymap-set project-prefix-map "g" #'consult-ripgrep)
 (keymap-set project-prefix-map "p" #'project-x-open)
 (keymap-set project-prefix-map "k" #'project-x-close)
 
