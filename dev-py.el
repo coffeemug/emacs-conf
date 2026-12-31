@@ -10,10 +10,17 @@
   (require 'dev (expand-file-name "dev.el" dir))
   (require 'dev-py-docs (expand-file-name "dev-py-docs.el" dir)))
 
+(defun dev-py-switch-to-repl ()
+  "Open the REPL in the debugger frame at point, or switch to it as usual."
+  (interactive)
+  (if (and (derived-mode-p 'sldb-mode) (get-text-property (point) 'frame))
+      (slime-py-set-repl-to-frame)
+    (slime-switch-to-output-buffer)))
+
 (define-minor-mode dev-py-repl-keys-mode
   "Make the project's SLIME REPL accessible from every buffer."
   :global t
-  :keymap (define-keymap "C-c C-z" #'slime-switch-to-output-buffer))
+  :keymap (define-keymap "C-c C-z" #'dev-py-switch-to-repl))
 
 (defun dev-py-enable ()
   "Switch on the Python development setup."
