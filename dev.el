@@ -243,10 +243,7 @@
   ;; Keep the text cursor and diagnostic underline on hover.
   (dolist (type '(eglot-error eglot-warning eglot-note))
     (put type 'flymake-overlay-control
-         (assq-delete-all 'mouse-face (get type 'flymake-overlay-control))))
-
-  :bind (:map eglot-mode-map
-              ("C-h ." . my/docs-at-point)))
+         (assq-delete-all 'mouse-face (get type 'flymake-overlay-control)))))
 
 ;;; Flymake
 

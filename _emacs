@@ -257,16 +257,6 @@ With a prefix argument HERE, run Consult in the selected window."
   (eldoc-idle-delay 0.05)
   (eldoc-echo-area-use-multiline-p nil)   ; echo area: one line of docs
 
-  :init
-  (defun my/docs-at-point ()
-    "Show documentation for the thing at point."
-    (interactive)
-    (if (bound-and-true-p eldoc-mode)
-        (when-let* ((window (eldoc-doc-buffer t)))
-          (select-window window))
-      (call-interactively #'display-local-help)))
-  (keymap-global-set "C-h ." #'my/docs-at-point)
-
   :config
   ;; The idle timer can fire between mouse-down and mouse-up.
   (eldoc-add-command 'mouse-drag-region))

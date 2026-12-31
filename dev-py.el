@@ -6,8 +6,9 @@
 ;; `dev-disable' switches it (and every other dev setup) off again, and
 ;; `dev-py-enable' switches it back on. See dev.el for how that works.
 
-(require 'dev (expand-file-name
-               "dev.el" (file-name-directory (or load-file-name buffer-file-name))))
+(let ((dir (file-name-directory (or load-file-name buffer-file-name))))
+  (require 'dev (expand-file-name "dev.el" dir))
+  (require 'dev-py-docs (expand-file-name "dev-py-docs.el" dir)))
 
 (define-minor-mode dev-py-repl-keys-mode
   "Make the project's SLIME REPL accessible from every buffer."
@@ -56,13 +57,16 @@
           (define-key python-base-mode-map key command)
           (dev-on-disable
            (lambda () (define-key python-base-mode-map key previous)))))
+      ;; Eglot remaps display-local-help, so bind the key directly.
+      ;; The SLIME REPL inherits Python's map through slime-py.
+      (keymap-set python-base-mode-map "C-h ." #'my/python-docs-at-point)
+      (dev-on-disable (lambda () (keymap-unset python-base-mode-map "C-h ." t)))
       ;; The completion popup in the REPL too.
       (dev-add-hook 'slime-repl-mode-hook #'corfu-mode)
       (dev-add-hook 'slime-repl-mode-hook #'dev-py--repl-display)
       ;; SLIME adds its own signature display to Python buffers when it loads
       ;; into them; put the echo-area order from dev.el back afterwards.
       (dev-add-hook 'slime-autodoc-mode-hook #'my/eglot-eldoc-order 90)
-      (dev-add-advice 'my/docs-at-point :around #'my/python-docs-at-point)
       ;; Swanky returns nil after loading a file.  Inline messages need text.
       (when (fboundp 'slime-star-display-eval-result)
         (dev-add-advice 'slime-star-display-eval-result :before-while #'stringp))
@@ -146,34 +150,6 @@
 (defun my/python-eglot-ensure ()
   (when (executable-find "basedpyright-langserver")
     (eglot-ensure)))
-
-(defun my/python-hover-summary (text width)
-  "Compact a multiline basedpyright signature in TEXT to fit WIDTH columns."
-  (save-match-data
-    (when (string-match
-           (rx string-start (? "```python\n") (? (or "(method) " "(function) "))
-               (? "async ") "def " (group (+ (or word "_")) "(") "\n"
-               (group (+ (seq blank (* nonl) "\n")))
-               (group ") -> " (+ nonl)))
-           text)
-      (let* ((name (match-string 1 text))
-             (params (match-string 2 text))
-             (result (match-string 3 text))
-             (args (replace-regexp-in-string "\n[ \t]*" " " (string-trim params)))
-             (full (concat name args result)))
-        (if (<= (string-width full) width) full (concat name "…" result))))))
-
-(defun my/python-eldoc-echo (docs interactive)
-  "Shorten a leading Python hover only in ElDoc's one-line echo area."
-  (when-let* (((derived-mode-p 'python-base-mode))
-              (doc (car docs))
-              ((eq (plist-get (cdr doc) :origin) #'eglot-hover-eldoc-function))
-              (summary (my/python-hover-summary
-                        (car doc) (1- (window-width (minibuffer-window))))))
-    ;; Keep the original docs intact for the other ElDoc display functions.
-    (let ((props (plist-put (copy-sequence (cdr doc)) :echo summary)))
-      (setq docs (cons (cons (car doc) props) (cdr docs)))))
-  (eldoc-display-in-echo-area docs interactive))
 
 (use-package eglot
   :ensure nil
@@ -365,55 +341,6 @@
   ;; "Versions differ ... Continue?" prompt on every connection.
   (setq slime-protocol-version 'ignore)
 )
-
-(defun my/python-hover ()
-  "Get fresh hover data for the symbol at point on an explicit help request."
-  (when (bound-and-true-p eglot--managed-mode)
-    (ignore-errors
-      (plist-get (jsonrpc-request (eglot-current-server) :textDocument/hover
-                                  (eglot--TextDocumentPositionParams) :timeout 2)
-                 :contents))))
-
-(defun my/python-docs-indent ()
-  "Render basedpyright's leading HTML spaces as indentation."
-  (save-excursion
-    (goto-char (point-min))
-    (while (re-search-forward "^\\(?:&nbsp;\\)+" nil t)
-      (replace-match (make-string (/ (- (match-end 0) (match-beginning 0)) 6) ?\s)
-                     t t))))
-
-(defun my/python-docs-at-point (fallback)
-  "Show Eglot hover docs when available.
-With a prefix argument, open the full SLIME help page instead."
-  (if (not (derived-mode-p 'python-base-mode 'slime-repl-mode))
-      (funcall fallback)
-    (let* ((hover (unless current-prefix-arg (my/python-hover)))
-           (text (and hover (ignore-errors (eglot--hover-info hover))))
-           (name (and (not text)
-                      (fboundp 'slime-py-help-symbol)
-                      (slime-connected-p)
-                      (equal (slime-lisp-implementation-name) "python")
-                      (slime-symbol-at-point))))
-      (cond
-       (text
-        ;; Keep this explicit request separate from ElDoc's idle updates.
-        (let ((buffer (get-buffer-create "*Python documentation*")))
-          (with-current-buffer buffer
-            (special-mode)
-            (visual-line-mode 1)
-            (let ((inhibit-read-only t))
-              (erase-buffer)
-              (insert text)
-              (my/python-docs-indent)
-              (goto-char (point-min))))
-          (pop-to-buffer buffer)))
-       (current-prefix-arg
-        (unless name
-          (user-error "SLIME help needs a connected Python session and a symbol at point"))
-        (slime-py-help-symbol name))
-       (t
-        (unless (and name (ignore-errors (bufferp (slime-py-help-symbol name))))
-          (funcall fallback)))))))
 
 ;; Completion-as-you-type (corfu) and SLIME's blocking requests get in each
 ;; other's way in two ways, both ending in "Reply to canceled synchronous
