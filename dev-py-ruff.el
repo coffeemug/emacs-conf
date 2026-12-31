@@ -60,7 +60,8 @@
                      ((string-match-p "\\`\\(I\\|UP\\|SIM\\|RUF\\)[0-9]" code) :note)
                      (t :warning))))
     (when (and region
-               (not (and (equal code "invalid-syntax")
+               ;; Let basedpyright dim unused names without a second underline.
+               (not (and (member code '("invalid-syntax" "F401" "F841" "F842"))
                          (dev-py-ruff--basedpyright-active-p))))
       (flymake-make-diagnostic (current-buffer) (car region) (cdr region)
                                type (format "Ruff: %s %s" code (plist-get item :message))))))

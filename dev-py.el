@@ -35,6 +35,7 @@
     (dev-enable)
     (dev-add-advice 'corfu--sort-function :around #'my/corfu-sort-after-dot)
     (push 'dev-py dev--active)
+    (dev-py--enable-flymake-display)
     (dev-py-ruff-enable)
     (dev-py--bind-tabs)
     (dev-add-hook 'python-base-mode-hook #'my/python-eglot-ensure)
@@ -110,6 +111,55 @@
           (condition-case err
               (slime 'uv-swanky)
             (error (display-warning 'dev-py (error-message-string err) :error))))))))
+
+;;; Flymake diagnostics
+
+(defun my/modeline-flymake-click (event)
+  "Browse diagnostics for the window whose counts were clicked."
+  (interactive "e")
+  (select-window (posn-window (event-start event)))
+  (flymake-show-buffer-diagnostics))
+
+(defun my/flymake-compact-columns (_diagnostics project-root)
+  "Hide extra columns each time Flymake rebuilds a single buffer's list."
+  (unless project-root
+    (let ((keep (cl-loop for field across tabulated-list-format
+                         for i from 0
+                         unless (member (car field) '("Col" "Origin" "Code"))
+                         collect i)))
+      (setq tabulated-list-format (cl-map 'vector (lambda (i) (aref tabulated-list-format i)) keep))
+      (cl-loop for field across tabulated-list-format
+               unless (equal (car field) "Message")
+               do (setf (cdddr field) (plist-put (cdddr field) :pad-right
+                                               (if (equal (car field) "Line") 4 5))))
+      (dolist (entry tabulated-list-entries)
+        (setf (cadr entry) (cl-map 'vector (lambda (i) (aref (cadr entry) i)) keep)))
+      (when (member (car tabulated-list-sort-key) '("Col" "Origin" "Code"))
+        (setq tabulated-list-sort-key nil)))))
+
+(defun my/modeline-flymake-tooltip (segment)
+  (when (and segment (> (length segment) 0))
+    (put-text-property
+     0 (length segment) 'help-echo
+     (string-replace "Display minor mode menu" "Browse diagnostics"
+                     (get-text-property 0 'help-echo segment))
+     segment))
+  segment)
+
+(defun dev-py--enable-flymake-display ()
+  (dev-add-advice 'flymake--tabulated-setup-1 :after #'my/flymake-compact-columns)
+  (when (fboundp 'doom-modeline--check-keymap)
+    (let* ((map (doom-modeline--check-keymap 'flymake))
+           (down (lookup-key map [mode-line down-mouse-1]))
+           (click (lookup-key map [mode-line mouse-1])))
+      (define-key map [mode-line down-mouse-1] #'ignore)
+      (define-key map [mode-line mouse-1] #'my/modeline-flymake-click)
+      (dev-on-disable
+       (lambda ()
+         (define-key map [mode-line down-mouse-1] down)
+         (define-key map [mode-line mouse-1] click))))
+    (dev-add-advice 'doom-modeline--flymake-render :filter-return
+                    #'my/modeline-flymake-tooltip)))
 
 ;;; Python indentation
 
