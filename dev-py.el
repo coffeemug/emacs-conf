@@ -276,16 +276,29 @@
 
 (defvar-local dev-py--semantic-remaps nil)
 
+(defun dev-py--match-literal (limit)
+  (let ((case-fold-search nil))
+    (catch 'found
+      (while (re-search-forward (rx symbol-start (or "True" "False" "None") symbol-end) limit t)
+        (unless (save-excursion (nth 8 (syntax-ppss (match-beginning 0))))
+          (throw 'found t))))))
+
+(defconst dev-py--literal-keywords
+  '((dev-py--match-literal (0 'font-lock-number-face t))))
+
 (defun dev-py--semantic-colors ()
   "Color Python symbols by kind, regardless of declaration or built-in status."
   (when (and (derived-mode-p 'python-mode 'python-ts-mode)
              (not dev-py--semantic-remaps))
     (setq dev-py--semantic-remaps
-          (copy-tree '((eglot-semantic-namespace font-lock-builtin-face)
+          (copy-tree '((font-lock-number-face (:foreground "#d08770") font-lock-number-face)
+                       (eglot-semantic-namespace font-lock-builtin-face)
                        (eglot-semantic-declaration (:inherit nil))
                        (eglot-semantic-defaultLibrary (:inherit nil)))))
     (setq-local face-remapping-alist
-                (append dev-py--semantic-remaps face-remapping-alist))))
+                (append dev-py--semantic-remaps face-remapping-alist))
+    (font-lock-add-keywords nil dev-py--literal-keywords t)
+    (font-lock-flush)))
 
 (defun dev-py--enable-semantic-colors ()
   (dev-add-hook 'python-base-mode-hook #'dev-py--semantic-colors)
@@ -296,6 +309,8 @@
      (dolist (buffer (buffer-list))
        (with-current-buffer buffer
          (when dev-py--semantic-remaps
+           (font-lock-remove-keywords nil dev-py--literal-keywords)
+           (font-lock-flush)
            (dolist (entry dev-py--semantic-remaps)
              (setq face-remapping-alist (delq entry face-remapping-alist)))
            (setq dev-py--semantic-remaps nil)))))))
