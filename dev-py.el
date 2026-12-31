@@ -22,6 +22,11 @@
   :global t
   :keymap (define-keymap "C-c C-z" #'dev-py-switch-to-repl))
 
+(defun dev-py-eval-region-or-defun ()
+  "Evaluate the active region, or the definition or statement at point."
+  (interactive)
+  (call-interactively (if (use-region-p) #'slime-eval-region #'slime-eval-defun)))
+
 (defun dev-py-enable ()
   "Switch on the Python development setup."
   (interactive)
@@ -60,11 +65,10 @@
         (define-key slime-inspector-mode-map "," #'slime-py-inspector-options)
         (dev-on-disable
          (lambda () (define-key slime-inspector-mode-map "," previous))))
-      ;; C-c C-c is SLIME's compile-defun, which swanky-python doesn't
-      ;; implement; in Python buffers make it evaluate the definition instead.
+      ;; Swanky doesn't implement compile-defun.  Use C-c C-c for evaluation.
       ;; C-c ~ should switch modules without changing Python's working directory.
       (pcase-dolist (`(,key . ,command)
-                     '(([remap slime-compile-defun] . slime-eval-defun)
+                     '(([remap slime-compile-defun] . dev-py-eval-region-or-defun)
                        ([remap slime-sync-package-and-default-directory] . my/slime-sync-package)))
         (let ((previous (lookup-key python-base-mode-map key)))
           (define-key python-base-mode-map key command)
