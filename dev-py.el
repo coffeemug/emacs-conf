@@ -293,6 +293,8 @@
     (setq dev-py--semantic-remaps
           (copy-tree '((font-lock-number-face (:foreground "#d08770") font-lock-number-face)
                        (eglot-semantic-namespace font-lock-builtin-face)
+                       (eglot-semantic-property font-lock-variable-name-face)
+                       (eglot-semantic-static (:inherit nil))
                        (eglot-semantic-declaration (:inherit nil))
                        (eglot-semantic-defaultLibrary (:inherit nil)))))
     (setq-local face-remapping-alist
