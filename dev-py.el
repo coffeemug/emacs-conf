@@ -22,6 +22,9 @@
     (dev-add-advice 'corfu--sort-function :around #'my/corfu-sort-after-dot)
     (push 'dev-py dev--active)
     (dev-add-hook 'python-base-mode-hook #'my/python-eglot-ensure)
+    (dev-set 'eldoc-display-functions
+             (cl-substitute #'my/python-eldoc-echo #'eldoc-display-in-echo-area
+                            (default-value 'eldoc-display-functions)))
     ;; Wait for treemacs: setting its list earlier would lose its defaults.
     (with-eval-after-load 'treemacs
       (when (memq 'dev-py dev--active)
@@ -163,6 +166,34 @@
 (defun my/python-eglot-ensure ()
   (when (executable-find "basedpyright-langserver")
     (eglot-ensure)))
+
+(defun my/python-hover-summary (text width)
+  "Compact a multiline basedpyright signature in TEXT to fit WIDTH columns."
+  (save-match-data
+    (when (string-match
+           (rx string-start (? "```python\n") (? (or "(method) " "(function) "))
+               (? "async ") "def " (group (+ (or word "_")) "(") "\n"
+               (group (+ (seq blank (* nonl) "\n")))
+               (group ") -> " (+ nonl)))
+           text)
+      (let* ((name (match-string 1 text))
+             (params (match-string 2 text))
+             (result (match-string 3 text))
+             (args (replace-regexp-in-string "\n[ \t]*" " " (string-trim params)))
+             (full (concat name args result)))
+        (if (<= (string-width full) width) full (concat name "…" result))))))
+
+(defun my/python-eldoc-echo (docs interactive)
+  "Shorten a leading Python hover only in ElDoc's one-line echo area."
+  (when-let* (((derived-mode-p 'python-base-mode))
+              (doc (car docs))
+              ((eq (plist-get (cdr doc) :origin) #'eglot-hover-eldoc-function))
+              (summary (my/python-hover-summary
+                        (car doc) (1- (window-width (minibuffer-window))))))
+    ;; Keep the original docs intact for the other ElDoc display functions.
+    (let ((props (plist-put (copy-sequence (cdr doc)) :echo summary)))
+      (setq docs (cons (cons (car doc) props) (cdr docs)))))
+  (eldoc-display-in-echo-area docs interactive))
 
 (use-package eglot
   :ensure nil
