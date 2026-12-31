@@ -23,37 +23,24 @@
   (select-window (posn-window (event-start event))))
 
 (defun treemacs-x--click (event)
-  "Keep point in place unless the click opens a file in another window."
+  "Run the click action and keep keyboard focus on the clicked tree node."
   (interactive "e")
   (let* ((pos (event-start event))
-         (window (posn-window pos))
          (target (posn-point pos)))
-    (select-window window)
+    (select-window (posn-window pos))
     (when (and (integerp target) (< target (point-max)))
       (treemacs-x--hover-clear)
-      ;; A marker follows the original row as children are inserted above it.
-      (let* ((cursor (point-marker))
-             (node (save-excursion
-                     (goto-char target)
-                     (text-property-not-all (line-beginning-position)
-                                            (line-end-position) :path nil)))
-             (path (and node (get-text-property node :path))))
-        (unwind-protect
-            (progn
-              (goto-char target)
-              (if (eq (car event) 'double-mouse-1)
-                  (treemacs-doubleclick-action event)
-                (treemacs-single-click-expand-action event))
-              (when (and (not (eq window (selected-window)))
-                         (stringp path)
-                         (equal path (buffer-file-name (window-buffer (selected-window)))))
-                (set-marker cursor target (window-buffer window))))
-          (when (and (window-live-p window)
-                     (eq (marker-buffer cursor) (window-buffer window)))
-            (with-selected-window window
-              (goto-char cursor)
-              (hl-line-highlight)))
-          (set-marker cursor nil))))))
+      (save-selected-window
+        (if (eq (car event) 'double-mouse-1)
+            (treemacs-doubleclick-action event)
+          (treemacs-single-click-expand-action event)))
+      (treemacs-x--sync))))
+
+(defun treemacs-x--file-menu (event)
+  "Show file operations for the clicked tree node."
+  (interactive "e")
+  (mouse-set-point event)
+  (treemacs-x-files/body))
 
 (defun treemacs-x--resize (event)
   "Drag the tree's right edge in pixels, keeping the original grab offset."
@@ -90,11 +77,17 @@
 ;;; Panel commands and configuration
 
 (defun treemacs-x-toggle ()
-  "Toggle the panel for the root opened with `treemacs-x-show'."
+  "Toggle the Treemacs panel while preserving editor focus."
   (interactive)
   (if treemacs-x--root
-      (call-interactively #'treemacs)
+      (save-selected-window
+        (call-interactively #'treemacs))
     (message "Treemacs: no active project")))
+
+(defun treemacs-x--bind-help-quit ()
+  "Make q dismiss the Treemacs help menu just like Escape."
+  (when-let* ((map (bound-and-true-p hydra-curr-map)))
+    (define-key map "q" (lookup-key map [escape]))))
 
 (use-package treemacs
   :commands treemacs
@@ -111,6 +104,9 @@
   ;; and weight are kept. (Set this way, it holds across theme changes.)
   (custom-set-faces '(treemacs-root-face ((t (:height 1.0 :underline nil)))))
   :config
+  ;; Treemacs rebuilds each help keymap whenever it opens the menu.
+  (advice-add 'treemacs-common-helpful-hydra :after #'treemacs-x--bind-help-quit)
+  (advice-add 'treemacs-advanced-helpful-hydra :after #'treemacs-x--bind-help-quit)
   ;; Ignore new cache directories before Treemacs can fold them into a parent.
   (add-to-list 'treemacs-ignored-file-predicates
                (lambda (filename _path) (string= filename "__pycache__")))
@@ -131,6 +127,7 @@
   :bind (("C-\\" . treemacs-x-toggle)
          :map treemacs-mode-map
          ("C-o" . other-window)
+         ([mouse-3] . treemacs-x--file-menu)
          ;; One click opens a file or expands a directory; treemacs's
          ;; default needs a double click.
          ([vertical-line down-mouse-1] . treemacs-x--resize)
@@ -138,6 +135,22 @@
          ([down-mouse-1] . treemacs-x--press)
          ([mouse-1] . treemacs-x--click)
          ([double-mouse-1] . treemacs-x--click)))
+
+(use-package hydra
+  :after treemacs
+  :config
+  (defhydra treemacs-x-files (:exit t)
+    ("c f" treemacs-create-file "New file" :column "Files")
+    ("c d" treemacs-create-dir "New folder")
+    ("R" treemacs-rename-file "Rename")
+    ("m" treemacs-move-file "Move to…")
+    ("d" treemacs-delete-file "Delete")
+    ("y a" treemacs-copy-absolute-path-at-point "Absolute" :column "Copy path")
+    ("y r" treemacs-copy-relative-path-at-point "Relative")
+    ("y n" treemacs-copy-filename-at-point "Filename")
+    ("y p" treemacs-copy-project-path-at-point "Project root")
+    ("q" nil nil)
+    ("<escape>" nil nil)))
 
 (use-package treemacs-nerd-icons
   :after treemacs
