@@ -167,7 +167,13 @@
                 (lambda (_server)
                   ;; Called with `default-directory' set to the project root.
                   (let ((python (expand-file-name ".venv/bin/python")))
-                    `(:basedpyright (:analysis (:typeCheckingMode "standard"))
+                    `(:basedpyright
+                      (:analysis
+                       (:typeCheckingMode "standard"
+                        :inlayHints (:functionReturnTypes t
+                                     :variableTypes :json-false
+                                     :callArgumentNames :json-false
+                                     :genericTypes :json-false)))
                       ,@(when (file-executable-p python)
                           `(:python (:pythonPath ,python))))))))
 
