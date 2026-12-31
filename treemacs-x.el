@@ -1,0 +1,421 @@
+;;; treemacs-x.el --- Single-root Treemacs file panel  -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; Use `treemacs-x-show' to open a directory, `treemacs-x-toggle' to toggle
+;; the panel in the selected frame, and `treemacs-x-hide' to close it everywhere.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'hl-line)
+(require 'seq)
+(require 'text-property-search)
+(require 'use-package)
+
+(defvar treemacs-x--root nil
+  "Directory passed to `treemacs-x-show', shared by all frames.")
+
+;;; Mouse controls
+
+(defun treemacs-x--press (event)
+  "Focus the tree without moving point."
+  (interactive "e")
+  (select-window (posn-window (event-start event))))
+
+(defun treemacs-x--click (event)
+  "Keep point in place unless the click opens a file in another window."
+  (interactive "e")
+  (let* ((pos (event-start event))
+         (window (posn-window pos))
+         (target (posn-point pos)))
+    (select-window window)
+    (when (and (integerp target) (< target (point-max)))
+      (treemacs-x--hover-clear)
+      ;; A marker follows the original row as children are inserted above it.
+      (let* ((cursor (point-marker))
+             (node (save-excursion
+                     (goto-char target)
+                     (text-property-not-all (line-beginning-position)
+                                            (line-end-position) :path nil)))
+             (path (and node (get-text-property node :path))))
+        (unwind-protect
+            (progn
+              (goto-char target)
+              (if (eq (car event) 'double-mouse-1)
+                  (treemacs-doubleclick-action event)
+                (treemacs-single-click-expand-action event))
+              (when (and (not (eq window (selected-window)))
+                         (stringp path)
+                         (equal path (buffer-file-name (window-buffer (selected-window)))))
+                (set-marker cursor target (window-buffer window))))
+          (when (and (window-live-p window)
+                     (eq (marker-buffer cursor) (window-buffer window)))
+            (with-selected-window window
+              (goto-char cursor)
+              (hl-line-highlight)))
+          (set-marker cursor nil))))))
+
+(defun treemacs-x--resize (event)
+  "Drag the tree's right edge in pixels, keeping the original grab offset."
+  (interactive "e")
+  (let* ((start (event-start event))
+         (window (posn-window start))
+         (frame (window-frame window))
+         ;; The pointer may already have moved when Emacs reads the press.
+         (origin (+ (car (window-pixel-edges window)) (car (posn-x-y start))))
+         (width (window-pixel-width window))
+         (window-resize-pixelwise t)
+         next)
+    (if (not (display-graphic-p frame))
+        (mouse-drag-vertical-line event)
+      (let ((track-mouse 'dragging)
+            (moving t))
+        (treemacs-x--hover-clear)
+        (while moving
+          (setq next (read-event)
+                moving (mouse-movement-p next))
+          ;; Sample the latest position instead of replaying stale
+          ;; motion events. Include the button release for short drags.
+          (when (and (window-live-p window)
+                     (or moving (mouse-event-p next)))
+            (let* ((mouse (mouse-pixel-position))
+                   (x (and (eq frame (car mouse)) (cadr mouse)))
+                   (delta (and x (- (+ width (- x origin))
+                                    (window-pixel-width window)))))
+              (when (and delta (/= delta 0))
+                (adjust-window-trailing-edge window delta t t))))))
+      (unless (mouse-event-p next)
+        (push next unread-command-events)))))
+
+;;; Panel commands and configuration
+
+(defun treemacs-x-toggle ()
+  "Toggle the panel for the root opened with `treemacs-x-show'."
+  (interactive)
+  (if treemacs-x--root
+      (call-interactively #'treemacs)
+    (message "Treemacs: no active project")))
+
+(use-package treemacs
+  :commands treemacs
+  :functions (treemacs-follow-mode treemacs-git-mode
+              treemacs-hide-gitignored-files-mode treemacs-visit-node-no-split
+              treemacs--prefetch-gitignore-cache)
+  :custom
+  (treemacs-is-never-other-window t)
+  (treemacs-persist-file nil)
+  :defer t
+  :init
+  ;; The project's name on the top line: treemacs and the colour themes make
+  ;; it 1.2 times the normal size. Same size as the rest; the theme's colour
+  ;; and weight are kept. (Set this way, it holds across theme changes.)
+  (custom-set-faces '(treemacs-root-face ((t (:height 1.0 :underline nil)))))
+  :config
+  ;; Ignore new cache directories before Treemacs can fold them into a parent.
+  (add-to-list 'treemacs-ignored-file-predicates
+               (lambda (filename _path) (string= filename "__pycache__")))
+  ;; Follow the active file and expand its parent directories.
+  (treemacs-follow-mode 1)
+  ;; No built-in mouse highlight on names; see the hover highlight below.
+  (put 'treemacs-button 'mouse-face nil)
+  ;; Tint files by git status and leave out the ones git ignores. Both need
+  ;; python3; without it the tree simply shows everything, untinted.
+  (when (and (executable-find "git") (executable-find "python3"))
+    (treemacs-git-mode 'deferred)
+    (treemacs-hide-gitignored-files-mode 1))
+  ;; Files open in the window chosen below, by mouse and by RET alike.
+  (setq treemacs-default-visit-action #'treemacs-x-visit)
+  (treemacs-define-doubleclick-action 'file-node-open #'treemacs-x-visit)
+  (treemacs-define-doubleclick-action 'file-node-closed #'treemacs-x-visit)
+  (add-hook 'treemacs-mode-hook #'treemacs-x--setup)
+  :bind (("C-\\" . treemacs-x-toggle)
+         :map treemacs-mode-map
+         ("C-o" . other-window)
+         ;; One click opens a file or expands a directory; treemacs's
+         ;; default needs a double click.
+         ([vertical-line down-mouse-1] . treemacs-x--resize)
+         ([right-divider down-mouse-1] . treemacs-x--resize)
+         ([down-mouse-1] . treemacs-x--press)
+         ([mouse-1] . treemacs-x--click)
+         ([double-mouse-1] . treemacs-x--click)))
+
+(use-package treemacs-nerd-icons
+  :after treemacs
+  :functions (treemacs-load-theme treemacs--propagate-new-icons nerd-icons-octicon)
+  :config
+  (treemacs-load-theme "nerd-icons")
+  ;; The theme draws the top line as an oversized icon at the left edge,
+  ;; which lines up with nothing below it. Draw it the way directories are
+  ;; drawn instead: arrow, icon, name, all at normal size, so the project's
+  ;; contents sit under it like any directory's.
+  (let* ((size treemacs-nerd-icons-icon-size)
+         (sep treemacs-nerd-icons-tab)
+         (arrow-face 'treemacs-nerd-icons-file-face)
+         (repo (nerd-icons-octicon "nf-oct-repo" :height size
+                                   :face 'treemacs-nerd-icons-root-face))
+         (open (nerd-icons-octicon "nf-oct-chevron_down" :face arrow-face
+                                   :height (* 0.75 size) :v-adjust 0.1))
+         (closed (nerd-icons-octicon "nf-oct-chevron_right" :face arrow-face
+                                     :height (* 0.75 size) :v-adjust 0.1)))
+    (treemacs-modify-theme "nerd-icons"
+      :config
+      (progn
+        (treemacs-create-icon :icon (format "%s%s%s%s" open sep repo sep)
+                              :extensions (root-open)
+                              :fallback 'same-as-icon)
+        (treemacs-create-icon :icon (format "%s%s%s%s" closed sep repo sep)
+                              :extensions (root-closed)
+                              :fallback 'same-as-icon)))))
+
+(defvar treemacs--find-user-project-functions)
+
+(defun treemacs-x-show (root)
+  "Show only ROOT in the selected frame, preserving editor focus."
+  (interactive "DTree root: ")
+  (require 'treemacs)
+  (let ((root (file-name-as-directory (expand-file-name root))))
+    (save-selected-window
+      ;; Use the requested directory even when it is inside a larger project.
+      (let ((default-directory root)
+            (treemacs--find-user-project-functions (list (lambda () root))))
+        (treemacs-add-and-display-current-project-exclusively)))
+    (setq treemacs-x--root root)
+    ;; Prefetch ignored files so the initial tree updates when Git replies.
+    (when (bound-and-true-p treemacs-hide-gitignored-files-mode)
+      (ignore-errors
+        (treemacs--prefetch-gitignore-cache (treemacs-canonical-path root))))
+    (treemacs-x--sync)
+    (treemacs-x--hover-start)))
+
+;;; Which window a file from the tree opens in
+;;
+;; Treemacs opens a file in the most recently used window, whatever it
+;; shows, so a click made on the way back from the REPL replaces the REPL.
+;; Instead, in this order:
+;; 1. the window already showing the file;
+;; 2. the most recently used editor window: one showing a file, or a buffer
+;;    that is not a tool's (REPL, debugger, help, ...). Tools' buffers are
+;;    told by their names, *like this*; *scratch* counts as an editor;
+;; 3. with tools in every window, the least recently used of them.
+
+(defun treemacs-x--window-p (window)
+  (eq (buffer-local-value 'major-mode (window-buffer window)) 'treemacs-mode))
+
+(defun treemacs-x--editor-window-p (window)
+  "Non-nil when WINDOW shows something a file may take the place of."
+  (let ((buffer (window-buffer window)))
+    (and (not (window-dedicated-p window))
+         (not (treemacs-x--window-p window))
+         (or (buffer-file-name buffer)
+             (equal (buffer-name buffer) "*scratch*")
+             (not (string-match-p "\\`[ *]" (buffer-name buffer)))))))
+
+(defun treemacs-x--editor-window (&optional frame)
+  "Return the most recently used editor window of FRAME, or nil."
+  (car (sort (seq-filter #'treemacs-x--editor-window-p
+                         (window-list frame 'no-minibuffer))
+             (lambda (a b) (> (window-use-time a) (window-use-time b))))))
+
+(defun treemacs-x--file-window (file)
+  "Return the window of the selected frame to open FILE in; see above.
+Nil when the frame has no window to use."
+  (or (when-let* ((buffer (get-file-buffer file)))
+        (get-buffer-window buffer))
+      (treemacs-x--editor-window)
+      (car (sort (seq-remove (lambda (window)
+                               (or (window-dedicated-p window)
+                                   (treemacs-x--window-p window)))
+                             (window-list nil 'no-minibuffer))
+                 (lambda (a b) (< (window-use-time a) (window-use-time b)))))))
+
+(defun treemacs-x-visit (&optional arg)
+  "Open the file on the tree's current line in the window chosen above.
+Anything else on the line, and a tree with no other window beside it, is
+left to treemacs; ARG is passed on to it."
+  (interactive "P")
+  (let* ((button (treemacs-current-button))
+         (path (and button (treemacs-button-get button :path)))
+         (window (and (stringp path) (file-regular-p path)
+                      (treemacs-x--file-window path))))
+    (if (not window)
+        (treemacs-visit-node-no-split arg)
+      (select-window window)
+      (find-file path))))
+
+;;; Which line of the tree is highlighted
+;;
+;; Keep the last editor's file highlighted while navigating the tree.
+;; Selection takes precedence over the quieter mouse highlight.
+;;
+;; Emacs reports mouse movement to Lisp only with `track-mouse' switched on
+;; everywhere, and then moving the mouse in the middle of a key sequence
+;; (C-x ...) breaks the sequence. So the hover asks where the mouse is,
+;; twenty times a second while a tree is visible. (A `help-echo' function
+;; would be told about movement too, but under pgtk it is also told,
+;; wrongly and often, that the mouse has left.)
+
+(defvar-local treemacs-x--active-file nil
+  "File displayed in the most recently used editor window.")
+
+(defun treemacs-x--face (frame amount &optional accent)
+  "Blend AMOUNT of ACCENT's foreground into FRAME's background."
+  (let ((bg (color-values (face-background 'default frame) frame))
+        (fg (color-values (face-foreground (or accent 'default) frame t) frame)))
+    (when (and bg fg)
+      (list :background
+            (apply #'format "#%02x%02x%02x"
+                   (cl-mapcar (lambda (b f)
+                                (round (/ (+ b (* amount (- f b))) 257.0)))
+                              bg fg))
+            :extend t))))
+
+(defvar-local treemacs-x--pointer-overlay nil
+  "Keep the hand pointer over the entire tree, including new entries.")
+
+(defun treemacs-x--setup ()
+  "Set up a new tree buffer; on `treemacs-mode-hook'."
+  (setq-local void-text-area-pointer 'hand)
+  (unless treemacs-x--pointer-overlay
+    (setq treemacs-x--pointer-overlay
+          (make-overlay (point-min) (point-max) nil nil t)))
+  (overlay-put treemacs-x--pointer-overlay 'pointer 'hand)
+  (setq-local hl-line-range-function #'treemacs-x--line-range)
+  (setq-local hl-line-overlay-priority 1))
+
+(defun treemacs-x--line-range ()
+  "Return the visible row for the last editor's file without moving point."
+  (when treemacs-x--active-file
+    (save-excursion
+      (goto-char (point-min))
+      (when-let* ((match (text-property-search-forward
+                          :path treemacs-x--active-file #'equal)))
+        (goto-char (prop-match-beginning match))
+        (cons (line-beginning-position) (line-beginning-position 2))))))
+
+(defun treemacs-x--sync (&optional frame)
+  "Update the selected file and its brightness in FRAME's tree."
+  (let* ((frame (cond ((windowp frame) (window-frame frame))
+                      ((frame-live-p frame) frame)
+                      (t (selected-frame))))
+         (selected (frame-selected-window frame))
+         (selected (or (and (window-minibuffer-p selected)
+                            (minibuffer-selected-window))
+                       selected)))
+    (dolist (window (window-list frame 'no-minibuffer))
+      (with-current-buffer (window-buffer window)
+        (when (derived-mode-p 'treemacs-mode)
+          (let* ((focused (eq window selected))
+                 ;; The window a click would open a file in, tools aside.
+                 (editor (if (and (not focused)
+                                  (treemacs-x--editor-window-p selected))
+                             selected
+                           (treemacs-x--editor-window frame)))
+                 (file (and editor (buffer-file-name (window-buffer editor)))))
+            (setq treemacs-x--active-file
+                  (and file (or (null treemacs-x--root)
+                                (string-prefix-p treemacs-x--root (expand-file-name file)))
+                       file))
+            (setq-local hl-line-face
+                        (or (if focused
+                                (treemacs-x--face frame 0.28 'font-lock-function-name-face)
+                              (treemacs-x--face frame 0.14))
+                            'highlight))
+            (when (overlayp hl-line-overlay)
+              (overlay-put hl-line-overlay 'face hl-line-face)
+              (overlay-put hl-line-overlay 'priority 1)
+              (hl-line-move hl-line-overlay))
+            (when (overlayp (bound-and-true-p treemacs--fringe-indicator-overlay))
+              (overlay-put treemacs--fringe-indicator-overlay 'window
+                           (unless (or focused treemacs-x--active-file)
+                             (minibuffer-window frame))))))))))
+
+(add-hook 'window-selection-change-functions #'treemacs-x--sync)
+(add-hook 'window-buffer-change-functions #'treemacs-x--sync)
+
+(defvar treemacs-x--hover-overlay nil
+  "The overlay highlighting the tree line under the mouse.")
+
+(defvar treemacs-x--hover-timer nil
+  "The timer that keeps the hover highlight under the mouse.")
+
+(defvar treemacs-x--hover-mouse nil
+  "Where the mouse was when the hover highlight was last worked out.")
+
+(defun treemacs-x--hover-start ()
+  (unless treemacs-x--hover-timer
+    (setq treemacs-x--hover-timer
+          (run-with-timer 0.05 0.05 #'treemacs-x--hover-update))))
+
+(defun treemacs-x--hover-stop ()
+  (when treemacs-x--hover-timer
+    (cancel-timer treemacs-x--hover-timer)
+    (setq treemacs-x--hover-timer nil))
+  (treemacs-x--hover-clear))
+
+(defun treemacs-x--hover-sync ()
+  "Track the mouse whenever a tree is visible, including standalone trees."
+  (setq treemacs-x--hover-mouse nil)
+  (if (get-window-with-predicate
+       #'treemacs-x--window-p 'no-minibuffer 'visible)
+      (treemacs-x--hover-start)
+    (treemacs-x--hover-stop)))
+
+(add-hook 'window-state-change-hook #'treemacs-x--hover-sync)
+
+(defun treemacs-x--hover-update ()
+  "Put the hover highlight on the tree line under the mouse, if there is one."
+  (let ((mouse (mouse-pixel-position)))
+    ;; Timers still run while the divider drag waits for mouse events.
+    (unless (or (eq track-mouse 'dragging)
+                (equal mouse treemacs-x--hover-mouse))
+      (setq treemacs-x--hover-mouse mouse)
+      (let* ((frame (car mouse))
+             (x (cadr mouse))
+             (y (cddr mouse))
+             (posn (and x y (frame-live-p frame)
+                        (ignore-errors (posn-at-x-y x y frame))))
+             (window (and posn (posn-window posn)))
+             (position (and posn (null (posn-area posn)) (posn-point posn))))
+        (if (and position
+                 (window-live-p window)
+                 (eq (buffer-local-value 'major-mode (window-buffer window))
+                     'treemacs-mode))
+            (treemacs-x--hover-show window position)
+          (treemacs-x--hover-clear))))))
+
+(defun treemacs-x--hover-show (window position)
+  "Highlight the line at POSITION of the tree in WINDOW."
+  (with-current-buffer (window-buffer window)
+    (save-excursion
+      (goto-char position)
+      (let ((start (line-beginning-position))
+            (end (line-beginning-position 2)))
+        (unless treemacs-x--hover-overlay
+          (setq treemacs-x--hover-overlay (make-overlay start end)))
+        (overlay-put treemacs-x--hover-overlay 'face
+                     (or (treemacs-x--face (window-frame window) 0.08)
+                         'highlight))
+        (unless (and (eq (overlay-buffer treemacs-x--hover-overlay) (current-buffer))
+                     (= (overlay-start treemacs-x--hover-overlay) start)
+                     (= (overlay-end treemacs-x--hover-overlay) end))
+          (move-overlay treemacs-x--hover-overlay start end (current-buffer)))))))
+
+(defun treemacs-x--hover-clear ()
+  ;; Recheck the row even if the pointer stays still.
+  (when (and treemacs-x--hover-overlay (overlay-buffer treemacs-x--hover-overlay))
+    (setq treemacs-x--hover-mouse nil))
+  (when treemacs-x--hover-overlay
+    (delete-overlay treemacs-x--hover-overlay)))
+
+(defun treemacs-x-hide ()
+  "Close the side panel in every frame and forget the current root."
+  (interactive)
+  (setq treemacs-x--root nil)
+  (treemacs-x--hover-stop)
+  (dolist (buffer (buffer-list))
+    (when (and (buffer-live-p buffer)
+               (eq (buffer-local-value 'major-mode buffer) 'treemacs-mode))
+      (ignore-errors (kill-buffer buffer)))))
+
+(provide 'treemacs-x)
+;;; treemacs-x.el ends here
