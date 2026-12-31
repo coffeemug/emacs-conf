@@ -267,6 +267,12 @@ With a prefix argument HERE, run Consult in the selected window."
       (call-interactively #'display-local-help)))
   (keymap-global-set "C-h ." #'my/docs-at-point))
 
+(use-package slime-repl
+  :ensure nil
+  :defer t
+  :custom-face
+  (slime-repl-output-face ((t (:inherit default)))))
+
 (use-package python
   :ensure nil
   :custom

@@ -266,6 +266,9 @@ Asks about unsaved files first; quitting there leaves everything as it was."
   ;; and weight are kept. (Set this way, it holds across theme changes.)
   (custom-set-faces '(treemacs-root-face ((t (:height 1.0 :underline nil)))))
   :config
+  ;; Ignore new cache directories before Treemacs can fold them into a parent.
+  (add-to-list 'treemacs-ignored-file-predicates
+               (lambda (filename _path) (string= filename "__pycache__")))
   ;; Follow the active file and expand its parent directories.
   (treemacs-follow-mode 1)
   ;; No built-in mouse highlight on names; see the hover highlight below.

@@ -25,15 +25,6 @@
     (dev-set 'eldoc-display-functions
              (cl-substitute #'my/python-eldoc-echo #'eldoc-display-in-echo-area
                             (default-value 'eldoc-display-functions)))
-    ;; Wait for treemacs: setting its list earlier would lose its defaults.
-    (with-eval-after-load 'treemacs
-      (when (memq 'dev-py dev--active)
-        (add-to-list 'treemacs-ignored-file-predicates #'dev-py--tree-ignore-p)))
-    (dev-on-disable
-     (lambda ()
-       (when (boundp 'treemacs-ignored-file-predicates)
-         (setq treemacs-ignored-file-predicates
-               (delq #'dev-py--tree-ignore-p treemacs-ignored-file-predicates)))))
     (when (require 'doom-modeline-env nil t)
       (dev-set 'doom-modeline-env-python-command #'my/modeline-python-command))
     (if (not (my/swanky-python-available-p))
@@ -97,16 +88,6 @@
               (slime 'uv-swanky)
             (error (display-warning 'dev-py (error-message-string err) :error))))))))
 
-;;; File tree
-
-;; Keep __pycache__ out of the treemacs side panel. Git ignores it already,
-;; but treemacs learns that too late for a directory Python has just made:
-;; it then folds the new __pycache__ into a collapsed row such as src/pkg,
-;; and the package's own files vanish from the tree until a refresh.
-(defun dev-py--tree-ignore-p (filename _path)
-  "Say whether treemacs should leave out FILENAME; see above."
-  (string= filename "__pycache__"))
-
 ;;; REPL display
 
 ;; `pixel-scroll-precision-mode' (on in the init file) lets the line the
@@ -114,7 +95,6 @@
 ;; the line being typed, whenever the window is not a whole number of lines
 ;; tall. Ask for the whole line there.
 (defun dev-py--repl-display ()
-  (face-remap-add-relative 'slime-repl-output-face 'default)
   (setq-local make-cursor-line-fully-visible t))
 
 ;;; Python attribute completion
