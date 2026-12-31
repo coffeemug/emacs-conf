@@ -147,6 +147,20 @@
   (consult-preview-key nil)
 
   :config
+  ;; Keep the original prompt for M-x grep-classic and preserve Lisp
+  ;; calls to grep, which always supply a shell command.
+  (require 'grep)
+  (unless (fboundp 'grep-classic)
+    (defalias 'grep-classic (symbol-function 'grep)))
+
+  (defun my/grep-interactive (original &rest args)
+    "Use Consult for interactive grep."
+    (interactive)
+    (if args
+        (apply original args)
+      (call-interactively #'consult-ripgrep)))
+  (advice-add 'grep :around #'my/grep-interactive)
+
   ;; Consult inverts this same regexp list for C-x b SPC.
   (defun my-consult-filter-popups (consult &rest args)
     (let* ((popups (when (bound-and-true-p popper-x-mode)
