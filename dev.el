@@ -219,6 +219,10 @@
   (eglot-extend-to-xref t)
   (eglot-code-action-indications '(eldoc-hint))
 
+  :custom-face
+  (eglot-highlight-symbol-face
+   ((t (:foreground "#8fbc8f" :background "#394449" :weight normal :box nil))))
+
   :bind (:map eglot-mode-map
               ("C-h ." . my/docs-at-point)))
 

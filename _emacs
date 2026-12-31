@@ -254,6 +254,7 @@ With a prefix argument HERE, run Consult in the selected window."
   :ensure nil
 
   :custom
+  (eldoc-idle-delay 0.05)
   (eldoc-echo-area-use-multiline-p nil)   ; echo area: one line of docs
 
   :init
