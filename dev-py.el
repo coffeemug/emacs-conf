@@ -8,6 +8,7 @@
 
 (let ((dir (file-name-directory (or load-file-name buffer-file-name))))
   (require 'dev (expand-file-name "dev.el" dir))
+  (require 'dev-py-ruff (expand-file-name "dev-py-ruff.el" dir))
   (require 'dev-py-docs (expand-file-name "dev-py-docs.el" dir)))
 
 (defun dev-py-switch-to-repl ()
@@ -34,6 +35,7 @@
     (dev-enable)
     (dev-add-advice 'corfu--sort-function :around #'my/corfu-sort-after-dot)
     (push 'dev-py dev--active)
+    (dev-py-ruff-enable)
     (dev-py--bind-tabs)
     (dev-add-hook 'python-base-mode-hook #'my/python-eglot-ensure)
     (dev-set 'eldoc-display-functions

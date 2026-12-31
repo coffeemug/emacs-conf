@@ -247,12 +247,23 @@
 
 ;;; Flymake
 
+(defun my/flymake-theme-colors (&optional _theme)
+  "Match Flymake's wavy underlines to the active theme."
+  (dolist (pair '((flymake-error . error)
+                  (flymake-warning . warning)
+                  (flymake-note . success)))
+    (when-let* ((color (face-foreground (cdr pair) nil t)))
+      (set-face-attribute (car pair) nil :underline (list :style 'wave :color color)))))
+
 (use-package flymake
   :ensure nil
   :defer t
   :custom
   (flymake-error-bitmap '(exclamation-mark flymake-error-fringe))
   :config
+  (my/flymake-theme-colors)
+  (add-hook 'enable-theme-functions #'my/flymake-theme-colors)
+  (add-hook 'disable-theme-functions #'my/flymake-theme-colors)
   ;; Use one mark for errors even when Flymake falls back to the margin.
   (put 'flymake-error 'flymake-margin-string '("!" compilation-error))
   ;; Keep warnings and notes in diagnostics and ElDoc without gutter marks.

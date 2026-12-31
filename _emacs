@@ -70,6 +70,7 @@
       (call-interactively this-command)))
 
   :bind (("C-o" . other-window)
+         ([mouse-3] . mouse-set-point)
          ([C-down-mouse-1] . ignore)
          ([C-mouse-1] . my/goto-definition-at-mouse))
 

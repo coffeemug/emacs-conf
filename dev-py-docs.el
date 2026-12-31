@@ -71,7 +71,8 @@
 (defun my/python-hover-symbol (mouse)
   "Identify the Python symbol under MOUSE, leaving existing mouse help alone."
   (pcase-let ((`(,frame ,x . ,y) mouse))
-    (when-let* ((x) (y) ((frame-live-p frame)) ((frame-focus-state frame))
+    (when-let* (((wholenump x)) ((wholenump y))
+                ((frame-live-p frame)) ((frame-focus-state frame))
                 ((not (or (active-minibuffer-window) this-command track-mouse)))
                 (pos (posn-at-x-y x y frame))
                 (win (posn-window pos))
