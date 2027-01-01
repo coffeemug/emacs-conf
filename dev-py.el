@@ -231,6 +231,11 @@
     (dev-add-advice 'doom-modeline--flymake-render :filter-return
                     #'my/modeline-flymake-tooltip)))
 
+;; The inspector's options transient stays active after each toggle.
+(with-eval-after-load 'slime-py
+  (transient-append-suffix 'slime-py-inspector-options "q"
+    '("," "show options" transient-show :transient t)))
+
 ;;; Python indentation
 
 (defun dev-py--bind-tabs ()
@@ -278,16 +283,20 @@
             (indent-rigidly start end delta)))))))
 
 (defun dev-py-tab (&optional backward)
-  "Cycle indentation in a region or leading whitespace, otherwise complete."
+  "Cycle indentation in a region or leading whitespace, otherwise complete.
+With BACKWARD, cycle in reverse anywhere on the line."
   (interactive)
   (cond ((use-region-p) (dev-py--cycle-region backward))
         ((<= (current-column) (current-indentation))
          (indent-line-to (dev-py--next-indent backward))
          (back-to-indentation))
+        (backward
+         (save-excursion
+           (indent-line-to (dev-py--next-indent t))))
         (t (completion-at-point))))
 
 (defun dev-py-backtab ()
-  "Like `dev-py-tab', cycling indentation in reverse."
+  "Cycle indentation in reverse anywhere on the line or in the region."
   (interactive)
   (dev-py-tab t))
 
