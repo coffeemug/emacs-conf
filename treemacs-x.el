@@ -11,6 +11,8 @@
 (require 'seq)
 (require 'text-property-search)
 (require 'use-package)
+(require 'window-x (expand-file-name "window-x.el"
+                                     (file-name-directory (or load-file-name buffer-file-name))))
 
 (defvar treemacs-x--root nil
   "Directory passed to `treemacs-x-show', shared by all frames.")
@@ -206,35 +208,18 @@
 ;; shows, so a click made on the way back from the REPL replaces the REPL.
 ;; Instead, in this order:
 ;; 1. the window already showing the file;
-;; 2. the most recently used editor window: one showing a file, or a buffer
-;;    that is not a tool's (REPL, debugger, help, ...). Tools' buffers are
-;;    told by their names, *like this*; *scratch* counts as an editor;
+;; 2. the most recently used editor window;
 ;; 3. with tools in every window, the least recently used of them.
 
 (defun treemacs-x--window-p (window)
   (eq (buffer-local-value 'major-mode (window-buffer window)) 'treemacs-mode))
-
-(defun treemacs-x--editor-window-p (window)
-  "Non-nil when WINDOW shows something a file may take the place of."
-  (let ((buffer (window-buffer window)))
-    (and (not (window-dedicated-p window))
-         (not (treemacs-x--window-p window))
-         (or (buffer-file-name buffer)
-             (equal (buffer-name buffer) "*scratch*")
-             (not (string-match-p "\\`[ *]" (buffer-name buffer)))))))
-
-(defun treemacs-x--editor-window (&optional frame)
-  "Return the most recently used editor window of FRAME, or nil."
-  (car (sort (seq-filter #'treemacs-x--editor-window-p
-                         (window-list frame 'no-minibuffer))
-             (lambda (a b) (> (window-use-time a) (window-use-time b))))))
 
 (defun treemacs-x--file-window (file)
   "Return the window of the selected frame to open FILE in; see above.
 Nil when the frame has no window to use."
   (or (when-let* ((buffer (get-file-buffer file)))
         (get-buffer-window buffer))
-      (treemacs-x--editor-window)
+      (window-x-last-editor)
       (car (sort (seq-remove (lambda (window)
                                (or (window-dedicated-p window)
                                    (treemacs-x--window-p window)))
@@ -320,9 +305,9 @@ left to treemacs; ARG is passed on to it."
           (let* ((focused (eq window selected))
                  ;; The window a click would open a file in, tools aside.
                  (editor (if (and (not focused)
-                                  (treemacs-x--editor-window-p selected))
+                                  (window-x-editor-p selected))
                              selected
-                           (treemacs-x--editor-window frame)))
+                           (window-x-last-editor frame)))
                  (file (and editor (buffer-file-name (window-buffer editor)))))
             (setq treemacs-x--active-file
                   (and file (or (null treemacs-x--root)

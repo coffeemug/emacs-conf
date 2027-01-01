@@ -7,6 +7,7 @@
 ;; `dev-py-enable' switches it back on. See dev.el for how that works.
 
 (let ((dir (file-name-directory (or load-file-name buffer-file-name))))
+  (require 'window-x (expand-file-name "window-x.el" dir))
   (require 'dev (expand-file-name "dev.el" dir))
   (require 'modifier-keys (expand-file-name "modifier-keys.el" dir))
   (require 'dev-py-ruff (expand-file-name "dev-py-ruff.el" dir))
@@ -24,8 +25,7 @@
   (if (not location)
       (message "Definition not found.")
     (slime-push-definition-stack)
-    (when-let* ((popup (window-parameter nil 'window-side))
-                (editor (get-mru-window nil nil t t)))
+    (when-let* ((editor (window-x-last-editor)))
       (select-window editor))
     (slime-pop-to-location location)))
 

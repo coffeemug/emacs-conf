@@ -3,6 +3,7 @@
 ;; Local packages live alongside this file, even when the init file is symlinked.
 (add-to-list 'load-path
              (file-name-directory (file-truename (or load-file-name buffer-file-name))))
+(require 'window-x)
 
 (use-package package
   :config
@@ -215,12 +216,12 @@ With a numeric argument other than 1, use normal C-a behavior."
              :items #'gb/consult--source-recentf-items)
 
   (defun my-consult-buffer (here)
-    "From a dedicated window, switch in the last non-dedicated window.
+    "From a panel or tool buffer, switch in the last editor window.
 With a prefix argument HERE, run Consult in the selected window."
     (interactive "P")
     (if-let* ((origin (selected-window))
-              ((and (not here) (window-dedicated-p origin)))
-              (target (get-mru-window nil nil t t)))
+              ((and (not here) (not (window-x-editor-p origin))))
+              (target (window-x-last-editor)))
         (progn
           (select-window target)
           (condition-case err
