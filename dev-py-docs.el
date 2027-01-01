@@ -1,9 +1,8 @@
 ;;; dev-py-docs.el --- Python documentation at point  -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; dev-py.el installs the ElDoc formatter and the C-h . handler while
-;; Python development is enabled.  The popup keeps its own copy of each
-;; page so idle ElDoc updates don't change what you're reading.
+;; The popup keeps its own copy of each page so idle ElDoc updates don't
+;; change what you're reading.
 
 ;;; Code:
 
@@ -329,6 +328,27 @@
         (pop-to-buffer buffer)))
      (current-prefix-arg (user-error "No SLIME documentation at point"))
      (t (call-interactively #'display-local-help)))))
+
+(defun dev-py-docs-enable ()
+  "Enable Python documentation and hover links until `dev-disable'."
+  (require 'python)
+  ;; Eglot remaps display-local-help, so bind the key directly.
+  ;; The SLIME REPL inherits Python's map through slime-py.
+  (let ((previous (keymap-lookup python-base-mode-map "C-h .")))
+    (keymap-set python-base-mode-map "C-h ." #'my/python-docs-at-point)
+    (dev-on-disable
+     (lambda ()
+       (if previous
+           (keymap-set python-base-mode-map "C-h ." previous)
+         (keymap-unset python-base-mode-map "C-h ." t)))))
+  (dev-set 'eldoc-display-functions
+           (cl-substitute #'my/python-eldoc-echo #'eldoc-display-in-echo-area
+                          (default-value 'eldoc-display-functions)))
+  (dev-add-hook 'pre-command-hook #'my/python-hover-clear)
+  (let ((timer (run-with-timer 0.05 0.05 #'my/python-hover-update)))
+    (dev-on-disable (lambda ()
+                      (cancel-timer timer)
+                      (my/python-hover-clear)))))
 
 (provide 'dev-py-docs)
 ;;; dev-py-docs.el ends here

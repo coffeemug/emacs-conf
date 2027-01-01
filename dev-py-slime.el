@@ -1,0 +1,472 @@
+;;; dev-py-slime.el --- Interactive Python with Swanky  -*- lexical-binding: t; -*-
+
+(require 'window-x
+         (expand-file-name "window-x.el"
+                           (file-name-directory (or load-file-name buffer-file-name))))
+
+;; Python interactive development with SLIME: swanky-python, a Python backend
+;; for SLIME. M-x slime in a project starts Python and connects to it.
+;;
+;; Neither swanky-python nor slime-star is in a package archive; they are git
+;; checkouts under site-lisp/ in the Emacs directory. To set up a machine:
+;;   cd <emacs dir>/site-lisp
+;;   git clone https://github.com/sczi/swanky-python
+;;   git clone --recursive https://github.com/mmontone/slime-star
+;; and install uv. swanky-python follows its main branch, which needs Python
+;; 3.15+; update with git pull. Without the swanky-python checkout or uv this
+;; whole block is skipped; slime-star is optional.
+;;
+;; swanky-python's README warns that it takes SLIME over for Python, so do
+;; Common Lisp work in a separate Emacs without it.
+(defvar my/swanky-python-dir
+  (expand-file-name "site-lisp/swanky-python" user-emacs-directory))
+(defvar my/slime-star-dir
+  (expand-file-name "site-lisp/slime-star" user-emacs-directory))
+(defun my/swanky-python-available-p ()
+  (and (file-directory-p my/swanky-python-dir)
+       (executable-find "uv")))
+
+(use-package py-isort
+  :if (my/swanky-python-available-p))
+
+(defun my/uv-swanky-options ()
+  "Start uv in the active project even when SLIME is launched from scratch."
+  (let ((project (bound-and-true-p project-x-current)))
+    ;; Swanky sends its startup code over stdin.  With -c, __main__ has no
+    ;; __file__, so multiprocessing workers won't try to reload "<stdin>".
+    `(("uv" "run" "--with-editable" ,my/swanky-python-dir
+       "python" "-c" "import sys; exec(sys.stdin.read())")
+      ,@(when project
+          (list :directory (expand-file-name (project-root project)))))))
+
+(use-package slime
+  :if (my/swanky-python-available-p)
+  :defer t
+
+  :init
+  (add-to-list 'load-path (expand-file-name "slimy-python" my/swanky-python-dir))
+  (setq slime-contribs '(slime-py slime-fancy))
+  (when (file-directory-p my/slime-star-dir)
+    (add-to-list 'load-path my/slime-star-dir)
+    (add-to-list 'slime-contribs 'slime-star t))
+
+  :config
+  ;; Start the project's Python through uv, with swanky-python added for that
+  ;; run only, so nothing is installed into the project's own environment.
+  (setf (alist-get 'uv-swanky slime-lisp-implementations)
+        '(my/uv-swanky-options))
+  (setq slime-default-lisp 'uv-swanky)
+  ;; MELPA's SLIME reports no version, which would otherwise raise a
+  ;; "Versions differ ... Continue?" prompt on every connection.
+  (setq slime-protocol-version 'ignore))
+
+;;; Activation
+
+(defun dev-py-slime-enable ()
+  "Set up SLIME when available and start Swanky for an active project."
+  (if (not (my/swanky-python-available-p))
+      (when (bound-and-true-p project-x-current)
+        (display-warning 'dev-py
+                         (if (executable-find "uv")
+                             (format "Swanky checkout missing: %s" my/swanky-python-dir)
+                           "Cannot start Swanky: uv is not on PATH")
+                         :error))
+    (dev-py--slime-hooks-on)
+    (require 'slime-presentations)
+    (dev-py--bind-slime-keys)
+    (dev-py--install-slime-hooks-and-advice)
+    (dev-on-disable #'dev-py--slime-shutdown)
+    (when (bound-and-true-p project-x-current)
+      (dev-py--start-project-repl))))
+
+(defun dev-py--start-project-repl ()
+  (dev-global-mode 'dev-py-repl-keys-mode)
+  (unless (or (slime-connected-p) slime-connect-retry-timer
+              (get-buffer-process "*inferior-lisp*"))
+    (condition-case err
+        (slime 'uv-swanky)
+      (error (display-warning 'dev-py (error-message-string err) :error)))))
+
+(defun dev-py--bind-slime-keys ()
+  (dev-py--bind-repl-definition)
+  ;; SLIME attaches this map to live objects, including REPL results.
+  (let ((previous (lookup-key slime-presentation-map [mouse-1])))
+    (define-key slime-presentation-map [mouse-1]
+                #'slime-inspect-presentation-at-mouse)
+    (dev-on-disable
+     (lambda () (define-key slime-presentation-map [mouse-1] previous))))
+  (let ((previous (lookup-key slime-inspector-mode-map ",")))
+    (define-key slime-inspector-mode-map "," #'dev-py-inspector-options)
+    (dev-on-disable
+     (lambda () (define-key slime-inspector-mode-map "," previous))))
+  ;; Swanky doesn't implement compile-defun.  Use C-c C-c for evaluation.
+  ;; C-c ~ should switch modules without changing Python's working directory.
+  (pcase-dolist (`(,key . ,command)
+                 '(([remap slime-compile-defun] . dev-py-eval-region-or-defun)
+                   ([remap slime-compile-and-load-file] . dev-py-load-or-show-errors)
+                   ([remap slime-sync-package-and-default-directory] . my/slime-sync-package)))
+    (let ((previous (lookup-key python-base-mode-map key)))
+      (define-key python-base-mode-map key command)
+      (dev-on-disable
+       (lambda () (define-key python-base-mode-map key previous))))))
+
+(defun dev-py--install-slime-hooks-and-advice ()
+  ;; The completion popup in the REPL too.
+  (dev-add-hook 'slime-repl-mode-hook #'corfu-mode)
+  (dev-add-hook 'slime-repl-mode-hook #'dev-py--repl-display)
+  ;; SLIME adds its own signature display to Python buffers when it loads
+  ;; into them; put the echo-area order from dev.el back afterwards.
+  (dev-add-hook 'slime-autodoc-mode-hook #'my/eglot-eldoc-order 90)
+  ;; Swanky returns nil after loading a file.  Inline messages need text.
+  (when (fboundp 'slime-star-display-eval-result)
+    (dev-add-advice 'slime-star-display-eval-result :before-while #'stringp))
+  (dev-add-advice 'slime-eval :around #'my/slime-finish-request)
+  (dev-add-advice 'slime-y-or-n-p :around #'dev-py--auto-load-module)
+  (dev-add-advice 'slime-repl-set-package :around #'dev-py--switch-module)
+  (dev-add-advice 'slime-sync-package-and-default-directory :before
+                  #'dev-py--load-module-before-sync)
+  (dev-add-advice 'slime-py-complete-symbol :filter-return
+                  #'my/slime-py-open-after-dot)
+  (dev-add-advice 'slime-py-open-paren :around
+                  #'my/slime-py-plain-paren-in-eglot)
+  ;; SLIME shows the inferior process at launch and the REPL on connection.
+  (dev-add-advice 'slime-start :around #'dev-py--slime-start)
+  (dev-add-advice 'slime-attempt-connection :around #'dev-py--slime-poll)
+  (dev-add-advice 'slime-hide-inferior-lisp-buffer :override #'ignore))
+
+;;; REPL navigation and evaluation
+
+(defun dev-py-switch-to-repl ()
+  "Open the REPL in the debugger frame at point, or switch to it as usual."
+  (interactive)
+  (if (and (derived-mode-p 'sldb-mode) (get-text-property (point) 'frame))
+      (slime-py-set-repl-to-frame)
+    (slime-switch-to-output-buffer)))
+
+(defun dev-py--show-repl-definition (location)
+  "Visit LOCATION in the last editor window, leaving the REPL panel open."
+  (if (not location)
+      (message "Definition not found.")
+    (slime-push-definition-stack)
+    (when-let* ((editor (window-x-last-editor)))
+      (select-window editor))
+    (slime-pop-to-location location)))
+
+(defun dev-py-repl-find-definition ()
+  "Find the live object's source, falling back to Jedi for names like range."
+  (interactive)
+  (if (and (slime-connected-p) (equal (slime-lisp-implementation-name) "python"))
+      (let ((name (or (slime-symbol-at-point) (user-error "No Python name at point")))
+            (origin (selected-window))
+            (pos (point)))
+        (slime-eval-async
+            `(swank:find-definition-for-thing (swank-common:resolve-name ,name))
+          (lambda (location)
+            (if location
+                (dev-py--show-repl-definition location)
+              ;; Jedi asks Emacs for the selected window's current input.
+              (when (and (eq origin (selected-window))
+                         (eq (current-buffer) (window-buffer origin))
+                         (= pos (point)) (equal name (slime-symbol-at-point)))
+                (slime-eval-async '(swank:find-definition)
+                  #'dev-py--show-repl-definition))))))
+    (call-interactively #'slime-edit-definition)))
+
+(defun dev-py--bind-repl-definition ()
+  (let* ((key [remap slime-edit-definition])
+         (previous (lookup-key slime-repl-mode-map key)))
+    (define-key slime-repl-mode-map key #'dev-py-repl-find-definition)
+    (dev-on-disable (lambda () (define-key slime-repl-mode-map key previous)))))
+
+(define-minor-mode dev-py-repl-keys-mode
+  "Make the project's SLIME REPL accessible from every buffer."
+  :global t
+  :keymap (define-keymap "C-c C-z" #'dev-py-switch-to-repl))
+
+(defun dev-py-eval-region-or-defun ()
+  "Evaluate the active region, or the definition or statement at point."
+  (interactive)
+  (call-interactively (if (use-region-p) #'slime-eval-region #'slime-eval-defun)))
+
+(defun dev-py-load-or-show-errors ()
+  "Show existing Flymake errors or compile and load the Python file."
+  (interactive)
+  (if (and (derived-mode-p 'python-mode 'python-ts-mode)
+           (bound-and-true-p flymake-mode)
+           (seq-some (lambda (diagnostic)
+                       (>= (flymake--severity (flymake-diagnostic-type diagnostic))
+                           (flymake--severity :error)))
+                     (flymake-diagnostics)))
+      (flymake-show-buffer-diagnostics)
+    (call-interactively #'slime-compile-and-load-file)))
+
+;;; REPL display
+
+;; `pixel-scroll-precision-mode' (on in the init file) lets the line the
+;; cursor is on stay cut off at the bottom of a window. In the REPL that is
+;; the line being typed, whenever the window is not a whole number of lines
+;; tall. Ask for the whole line there.
+(defun dev-py--repl-display ()
+  (setq-local make-cursor-line-fully-visible t))
+
+;;; Inspector options
+
+(defvar hydra-hint-display-type)
+
+(defun dev-py--close-inspector-hydra ()
+  (when (and (bound-and-true-p hydra-curr-map)
+             (eq hydra-curr-map dev-py-options/keymap))
+    (let ((hydra-hint-display-type 'message))
+      (hydra-keyboard-quit))))
+
+(defun dev-py--set-inspector-options (options keys)
+  (slime-py--inspector-update `(inspector:set-filter-options ',keys))
+  ;; Rebuild immediately from the requested state.  SLIME refreshes
+  ;; the inspector asynchronously, so a new query could be stale.
+  (dev-py--show-inspector-options options keys))
+
+(defun dev-py-inspector-options ()
+  "Toggle filters in the current Swanky inspector view until dismissed."
+  (interactive)
+  (require 'hydra)
+  (if-let* ((options (slime-eval '(inspector:inspector-view-options))))
+      (progn
+        (add-hook 'kill-buffer-hook #'dev-py--close-inspector-hydra nil t)
+        (dev-py--show-inspector-options
+         options (cl-loop for (key _ on) in options when on collect key)))
+    (message "No options")))
+
+(defun dev-py--show-inspector-options (options enabled)
+  (let ((hydra-hint-display-type 'message))
+    (eval
+     `(defhydra dev-py-options (:exit t)
+        "Options"
+        ,@(cl-loop for (key label) in options
+                   for on = (member key enabled)
+                   for next = (if on (remove key enabled) (cons key enabled))
+                   collect (list key `(dev-py--set-inspector-options ',options ',next)
+                                 (if on (concat "✓ " label) label)))
+        ("r" (dev-py--set-inspector-options ',options nil) "reset")
+        ("," nil "close")
+        ("q" nil))
+     t)
+    (dev-py-options/body)))
+
+;;; Module selection
+
+;; Swanky's package list only includes modules already in sys.modules.
+(defun dev-py--project-modules (project)
+  "Return an alist of module names and files without importing anything."
+  (let ((root (project-root project))
+        (files (make-hash-table :test #'equal))
+        modules)
+    (dolist (file (project-files project))
+      (when (and (string-suffix-p ".py" file) (file-regular-p file))
+        (puthash (file-relative-name file root) file files)))
+    (maphash
+     (lambda (path file)
+       (let* ((dir (if (and (string-prefix-p "src/" path)
+                            (not (gethash "src/__init__.py" files)))
+                       "src/" ""))
+              (base (file-name-sans-extension (string-remove-prefix dir path)))
+              (parts (split-string base "/")))
+         ;; Each parent directory must be a regular Python package.
+         (when (and (seq-every-p (lambda (part)
+                                   (string-match-p "\\`[[:alpha:]_][[:alnum:]_]*\\'" part))
+                                 parts)
+                    (cl-loop for parent in (butlast parts)
+                             do (setq dir (concat dir parent "/"))
+                             always (gethash (concat dir "__init__.py") files)))
+           (when (equal (car (last parts)) "__init__")
+             (setq parts (butlast parts)))
+           (when parts
+             (push (cons (string-join parts ".") file) modules)))))
+     files)
+    modules))
+
+(defun dev-py--auto-load-module (ask thread tag question)
+  "Accept Swanky's module import prompt and pass other questions to ASK."
+  (if (and (let ((case-fold-search nil))
+             (string-match-p (rx string-start "load module "
+                                 (+ (not (any space "?"))) "?" string-end)
+                             question))
+           (equal (slime-lisp-implementation-name) "python"))
+      (slime-dispatch-event `(:emacs-return ,thread ,tag t))
+    (funcall ask thread tag question)))
+
+(defun dev-py--load-module-before-sync ()
+  "Import the current Python file before SLIME checks whether its package exists."
+  (when (and (derived-mode-p 'python-base-mode)
+             buffer-file-name (file-regular-p buffer-file-name)
+             (equal (slime-lisp-implementation-name) "python"))
+    (let ((file (slime-to-lisp-filename buffer-file-name)))
+      ;; Loading an already imported file would re-execute its top-level code.
+      (unless (slime-eval `(cl:packagep (swank::guess-package ,file)))
+        (slime-eval `(swank:load-file ,file))))))
+
+(defun my/slime-sync-package ()
+  "Switch the REPL to the current Python module without changing directory."
+  (interactive)
+  (dev-py--load-module-before-sync)
+  (slime-repl-set-package (slime-current-package)))
+
+(defvar vertico-sort-override-function)
+(defvar dev-py--module-history nil
+  "Minibuffer history for Swanky's package switcher, saved by Savehist.")
+
+(defun dev-py--read-module (modules loaded initial)
+  "Put project modules first and private names last in the package prompt."
+  (let ((project-names (make-hash-table :test #'equal)))
+    (dolist (module modules)
+      (puthash (car module) t project-names))
+    (let ((vertico-sort-override-function
+           (lambda (candidates)
+             (let (local external private)
+               (dolist (name (vertico-sort-history-alpha candidates))
+                 (cond ((and (not (equal name "__main__"))
+                             (string-match-p (rx (or string-start ".") "_") name))
+                        (push name private))
+                       ((gethash name project-names) (push name local))
+                       (t (push name external))))
+               (nconc (nreverse local) (nreverse external) (nreverse private))))))
+      (completing-read "Package: " (delete-dups (append loaded (mapcar #'car modules)))
+                       nil t initial 'dev-py--module-history))))
+
+(defun dev-py--switch-module (switch name)
+  "Offer project modules for ,in-package and import only the chosen one."
+  (interactive
+   (lambda (spec)
+     (if-let* ((project (or (bound-and-true-p project-x-current) (project-current)))
+               ((equal (slime-lisp-implementation-name) "python")))
+         (let* ((loaded (slime-eval '(swank:list-all-package-names t)))
+                (modules (dev-py--project-modules project))
+                (guess (ignore-errors
+                         (slime-eval `(swank::guess-package ,(slime-current-package)))))
+                (initial (unless (equal guess (slime-lisp-package)) guess))
+                (name (dev-py--read-module modules loaded initial)))
+           (when-let* ((file (cdr (assoc name modules)))
+                       ((not (member name loaded))))
+             (slime-eval `(swank:load-file ,(slime-to-lisp-filename file))))
+           (list name))
+       (advice-eval-interactive-spec spec))))
+  (funcall switch name))
+
+;;; Completion
+
+;; Completion-as-you-type (corfu) and SLIME's blocking requests get in each
+;; other's way in two ways, both ending in "Reply to canceled synchronous
+;; eval request":
+;; - corfu abandons a request when the next key arrives, so let each request
+;;   finish (C-g still interrupts one);
+;; - corfu's timer can fire while a request (say, from TAB) is still waiting
+;;   and start a second one inside it; the first reply then cancels the
+;;   second. A completion request that would start inside another request
+;;   is skipped instead: it reports no candidates.
+(defvar my/slime-eval-in-progress nil)
+
+(defun my/slime-finish-request (eval-fn sexp &rest arguments)
+  "Around advice for `slime-eval', see above."
+  (unless (and my/slime-eval-in-progress
+               (memq (car-safe sexp) '(swank:fuzzy-completions
+                                       swank:simple-completions
+                                       swank:completions)))
+    (let ((throw-on-input nil)
+          (my/slime-eval-in-progress t))
+      (apply eval-fn sexp arguments))))
+
+;; Right after a dot, tell the completion popup to open immediately, as it
+;; does in files. Without this hint the popup waits for two typed characters,
+;; so "foo." showed nothing in the REPL even though SLIME had candidates.
+(defun my/slime-py-open-after-dot (result)
+  "Filter-return advice for `slime-py-complete-symbol', see above."
+  (if (and result (eq (char-before (car result)) ?.))
+      (append result '(:company-prefix-length t))
+    result))
+
+;; swanky-python makes the "(" key print SLIME's own signature line
+;; ("f(x)") in the echo area. In buffers the language server manages, type
+;; a plain "(" instead, so the echo area keeps a single source (see the
+;; Eglot block in dev.el). The SLIME REPL is unaffected.
+(defun my/slime-py-plain-paren-in-eglot (open-paren n)
+  "Around advice for `slime-py-open-paren', see above."
+  (interactive "p")
+  (if (bound-and-true-p eglot--managed-mode)
+      (progn (setq this-command 'self-insert-command)
+             (self-insert-command n))
+    (funcall open-paren n)))
+
+;;; SLIME lifecycle
+
+;; SLIME's Python support hooks itself into Python buffers the moment it is
+;; loaded, with no switch to take it out again. So the first time, note
+;; which functions it added to the hooks below; switching off removes
+;; exactly those, and switching on again puts them back in the same order.
+(defconst dev-py--slime-hook-names
+  '(python-base-mode-hook lisp-mode-hook after-save-hook after-revert-hook))
+
+(defvar dev-py--slime-hooks 'unknown
+  "What SLIME added to `dev-py--slime-hook-names': ((HOOK FUNCTION...) ...).")
+
+(defun dev-py--slime-hooks-on ()
+  (require 'python)
+  (if (eq dev-py--slime-hooks 'unknown)
+      (let ((before (mapcar (lambda (hook)
+                              (cons hook (and (default-boundp hook)
+                                              (copy-sequence (default-value hook)))))
+                            dev-py--slime-hook-names)))
+        ;; Load SLIME and its contribs now, so Python buffers get SLIME's
+        ;; keys from the start. Keep slime-star's obsolete macro and missing
+        ;; lexical-binding warnings out of the way during this load.
+        (let ((warning-inhibit-types '((files missing-lexbind-cookie)))
+              (warning-minimum-level :error)
+              (inhibit-message t))
+          (require 'slime)
+          (slime-setup))
+        (setq dev-py--slime-hooks
+              (mapcar (lambda (entry)
+                        (cons (car entry)
+                              (seq-difference (default-value (car entry))
+                                              (cdr entry))))
+                      before)))
+    (pcase-dolist (`(,hook . ,functions) dev-py--slime-hooks)
+      (dolist (function (reverse functions))
+        (add-hook hook function))))
+  (dev-on-disable
+   (lambda ()
+     (pcase-dolist (`(,hook . ,functions) dev-py--slime-hooks)
+       (dolist (function functions)
+         (remove-hook hook function))))))
+
+(defun dev-py--slime-start (start &rest args)
+  "Launch Swanky without displaying the inferior process buffer."
+  (let ((display-buffer-overriding-action '(display-buffer-no-window (allow-no-window . t))))
+    (save-current-buffer (apply start args))))
+
+(defun dev-py--slime-poll (poll process &rest args)
+  "Silence SLIME's port polling, but show the process log on failure."
+  (if (process-live-p process)
+      (let ((inhibit-message t)) (apply poll process args))
+    (slime-cancel-connect-retry-timer)
+    (when-let* ((buffer (process-buffer process))) (display-buffer buffer))
+    (message "Swanky failed to start (exit status %s)" (process-exit-status process))))
+
+(defun dev-py--slime-shutdown ()
+  "Disconnect SLIME, kill its buffers and take it out of the buffers left."
+  (slime-cancel-connect-retry-timer)
+  ;; A synchronous eval can leave a zero-delay read queued for the old socket.
+  (cancel-function-timers #'slime-process-available-input)
+  (let ((inhibit-message t))
+    (ignore-errors (slime-disconnect-all)))
+  (let ((kill-buffer-query-functions nil))
+    (dolist (buffer (buffer-list))
+      (when (buffer-live-p buffer)
+        (if (string-match-p "\\`\\*\\(slime\\|inferior-lisp\\|sldb\\)"
+                            (buffer-name buffer))
+            (let ((inhibit-message t)) (kill-buffer buffer))
+          (with-current-buffer buffer
+            (dolist (mode '(slime-autodoc-mode slime-editing-mode slime-mode))
+              (when (and (boundp mode) (symbol-value mode))
+                (ignore-errors (funcall mode -1))))))))))
+
+(provide 'dev-py-slime)
+;;; dev-py-slime.el ends here
