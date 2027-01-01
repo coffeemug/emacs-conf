@@ -17,9 +17,9 @@
 ;; while the feature is off (a package's own options and keymaps) can stay
 ;; in ordinary use-package blocks.
 
-(require 'dev-theme
-         (expand-file-name "dev-theme.el"
-                           (file-name-directory (or load-file-name buffer-file-name))))
+(let ((dir (file-name-directory (or load-file-name buffer-file-name))))
+  (require 'dev-theme (expand-file-name "dev-theme.el" dir))
+  (require 'dev-diagnostics (expand-file-name "dev-diagnostics.el" dir)))
 
 ;;; Switching on and off
 
@@ -80,8 +80,7 @@
     (dev-add-advice 'corfu-auto--post-command :around #'my/corfu-auto-after-dot)
     (dev-add-advice 'corfu--in-region-1 :around #'my/corfu-mark-manual-start)
     (dev-add-advice 'corfu--try-completion :around #'my/corfu-no-prefix-expansion)
-    (dev-add-advice 'flymake-show-buffer-diagnostics :after
-                    #'my/flymake-select-diagnostics)
+    (dev-diagnostics-enable)
     ;; Registered last, so it runs first on disable, while the hooks above
     ;; are still in place to tidy each buffer as its server goes away.
     (dev-on-disable #'dev--shutdown)))
@@ -279,37 +278,6 @@
   ;; library's source, say) is handled by the server already running,
   ;; instead of starting another one for it.
   (eglot-extend-to-xref t)
-  (eglot-code-action-indications '(eldoc-hint))
-
-  :config
-  ;; Keep the text cursor and diagnostic underline on hover.
-  (dolist (type '(eglot-error eglot-warning eglot-note))
-    (put type 'flymake-overlay-control
-         (assq-delete-all 'mouse-face (get type 'flymake-overlay-control)))))
-
-;;; Flymake
-
-(use-package flymake
-  :ensure nil
-  :defer t
-  :custom
-  (flymake-error-bitmap '(exclamation-mark flymake-error-fringe))
-  :config
-  (dev-theme-flymake-colors)
-  (add-hook 'enable-theme-functions #'dev-theme-flymake-colors)
-  (add-hook 'disable-theme-functions #'dev-theme-flymake-colors)
-  ;; Use one mark for errors even when Flymake falls back to the margin.
-  (put 'flymake-error 'flymake-margin-string '("!" compilation-error))
-  ;; Keep warnings and notes in diagnostics and ElDoc without gutter marks.
-  (put 'flymake-warning 'before-string "")
-  (put 'flymake-note 'before-string ""))
-
-;; Opening the diagnostics list (clicking a gutter mark, or M-x
-;; flymake-show-buffer-diagnostics) moves focus to it. RET there jumps to
-;; the problem, q closes the list.
-(defun my/flymake-select-diagnostics (&rest _)
-  "After advice for `flymake-show-buffer-diagnostics': select its window."
-  (when-let* ((window (get-buffer-window (flymake--diagnostics-buffer-name))))
-    (select-window window)))
+  (eglot-code-action-indications '(eldoc-hint)))
 
 (provide 'dev)

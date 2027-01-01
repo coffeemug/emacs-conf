@@ -1,0 +1,130 @@
+;;; dev-diagnostics.el --- Shared Flymake display and navigation  -*- lexical-binding: t; -*-
+
+;;; Flymake
+
+(use-package flymake
+  :ensure nil
+  :defer t
+  :custom
+  (flymake-error-bitmap '(exclamation-mark flymake-error-fringe))
+  :config
+  (dev-theme-flymake-colors)
+  (add-hook 'enable-theme-functions #'dev-theme-flymake-colors)
+  (add-hook 'disable-theme-functions #'dev-theme-flymake-colors)
+  ;; Use one mark for errors even when Flymake falls back to the margin.
+  (put 'flymake-error 'flymake-margin-string '("!" compilation-error))
+  ;; Keep warnings and notes in diagnostics and ElDoc without gutter marks.
+  (put 'flymake-warning 'before-string "")
+  (put 'flymake-note 'before-string ""))
+
+(with-eval-after-load 'eglot
+  ;; Keep the text cursor and diagnostic underline on hover.
+  (dolist (type '(eglot-error eglot-warning eglot-note))
+    (put type 'flymake-overlay-control
+         (assq-delete-all 'mouse-face (get type 'flymake-overlay-control)))))
+
+;; Opening the diagnostics list (clicking a gutter mark, or M-x
+;; flymake-show-buffer-diagnostics) moves focus to it. RET there jumps to
+;; the problem, q closes the list.
+(defun my/flymake-select-diagnostics (&rest _)
+  "After advice for `flymake-show-buffer-diagnostics': select its window."
+  (when-let* ((window (get-buffer-window (flymake--diagnostics-buffer-name))))
+    (select-window window)))
+
+(defun dev-diagnostics-errors-p ()
+  "Return non-nil if Flymake reports errors in the current buffer."
+  (and (bound-and-true-p flymake-mode)
+       (seq-some (lambda (diagnostic)
+                   (>= (flymake--severity (flymake-diagnostic-type diagnostic))
+                       (flymake--severity :error)))
+                 (flymake-diagnostics))))
+
+;;; Diagnostics list
+
+(defun dev-diagnostics--before-p (a b)
+  "Order diagnostic rows by descending severity, then ascending line."
+  (let ((left (plist-get (car a) :severity))
+        (right (plist-get (car b) :severity)))
+    (if (= left right)
+        (< (plist-get (car a) :line) (plist-get (car b) :line))
+      (> left right))))
+
+(defun my/flymake-compact-columns ()
+  "Format single-buffer diagnostics after Flymake builds the header."
+  (when (derived-mode-p 'flymake-diagnostics-buffer-mode)
+    (setq header-line-format nil
+          tabulated-list-sort-key nil
+          tabulated-list-entries (sort tabulated-list-entries #'dev-diagnostics--before-p))
+    (let ((keep (cl-loop for field across tabulated-list-format
+                         for i from 0
+                         unless (member (car field) '("Col" "Origin" "Code"))
+                         collect i)))
+      (setq tabulated-list-format (cl-map 'vector (lambda (i) (aref tabulated-list-format i)) keep))
+      (cl-loop for field across tabulated-list-format
+               unless (equal (car field) "Message")
+               do (setf (cdddr field) (plist-put (cdddr field) :pad-right
+                                               (if (equal (car field) "Line") 4 5))))
+      (dolist (entry tabulated-list-entries)
+        (setf (cadr entry) (cl-map 'vector (lambda (i) (aref (cadr entry) i)) keep))))))
+
+;;; Doom modeline
+
+(defun my/modeline-flymake-click (event)
+  "Browse diagnostics for the window whose counts were clicked."
+  (interactive "e")
+  (select-window (posn-window (event-start event)))
+  (flymake-show-buffer-diagnostics))
+
+(defun dev-diagnostics--dim-zero-counts (segment)
+  "Gray out zero counts and their icons in Doom's full Flymake display."
+  (when (or (eq doom-modeline-check 'full)
+            (and (eq doom-modeline-check 'auto) (not doom-modeline--limited-width-p)))
+    (let ((replacements
+           (cl-loop for (kind . face) in '((error . doom-modeline-urgent)
+                                           (warning . doom-modeline-warning)
+                                           (note . doom-modeline-info))
+                    when (zerop (alist-get kind doom-modeline--flymake-counts))
+                    collect (cons face 'dev-theme-zero-count-face))))
+      ;; Icons nest the severity face inside :inherit alongside their font.
+      ;; Only modify the rendered segment, never Doom's cached icons.
+      (when replacements
+        (cl-loop for start = 0 then end
+                 while (< start (length segment))
+                 for end = (next-single-property-change start 'face segment (length segment))
+                 for face = (get-text-property start 'face segment)
+                 for dimmed = (cl-sublis replacements face)
+                 unless (equal face dimmed)
+                 do (put-text-property start end 'face dimmed segment))))))
+
+(defun my/modeline-flymake-tooltip (segment)
+  (when (and segment (> (length segment) 0))
+    (dev-diagnostics--dim-zero-counts segment)
+    (put-text-property
+     0 (length segment) 'help-echo
+     (string-replace "Display minor mode menu" "Browse diagnostics"
+                     (get-text-property 0 'help-echo segment))
+     segment))
+  segment)
+
+;;; Activation
+
+(defun dev-diagnostics-enable ()
+  "Install the diagnostics list and modeline controls until `dev-disable'."
+  (dev-add-advice 'flymake-show-buffer-diagnostics :after
+                  #'my/flymake-select-diagnostics)
+  (dev-add-hook 'tabulated-list-revert-hook #'my/flymake-compact-columns)
+  (when (fboundp 'doom-modeline--check-keymap)
+    (let* ((map (doom-modeline--check-keymap 'flymake))
+           (down (lookup-key map [mode-line down-mouse-1]))
+           (click (lookup-key map [mode-line mouse-1])))
+      (define-key map [mode-line down-mouse-1] #'ignore)
+      (define-key map [mode-line mouse-1] #'my/modeline-flymake-click)
+      (dev-on-disable
+       (lambda ()
+         (define-key map [mode-line down-mouse-1] down)
+         (define-key map [mode-line mouse-1] click))))
+    (dev-add-advice 'doom-modeline--flymake-render :filter-return
+                    #'my/modeline-flymake-tooltip)))
+
+(provide 'dev-diagnostics)
+;;; dev-diagnostics.el ends here

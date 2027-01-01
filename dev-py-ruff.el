@@ -186,10 +186,14 @@
 
 ;;; Lifecycle
 
+(declare-function dev-py-bundled-stub-p "dev-py")
+
 (defvar-local dev-py-ruff--started-flymake nil)
 
 (defun dev-py-ruff--setup ()
-  (when (and (dev-py-ruff--source-p) (dev-py-ruff--program))
+  (when (and (dev-py-ruff--source-p)
+             (not (dev-py-bundled-stub-p))
+             (dev-py-ruff--program))
     (add-hook 'before-save-hook #'dev-py-ruff--save nil t)
     (add-hook 'kill-buffer-hook #'dev-py-ruff--cancel nil t)
     ;; Eglot replaces the backend list when it takes over a buffer.

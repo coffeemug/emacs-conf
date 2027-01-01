@@ -192,11 +192,7 @@
   "Show existing Flymake errors or compile and load the Python file."
   (interactive)
   (if (and (derived-mode-p 'python-mode 'python-ts-mode)
-           (bound-and-true-p flymake-mode)
-           (seq-some (lambda (diagnostic)
-                       (>= (flymake--severity (flymake-diagnostic-type diagnostic))
-                           (flymake--severity :error)))
-                     (flymake-diagnostics)))
+           (dev-diagnostics-errors-p))
       (flymake-show-buffer-diagnostics)
     (call-interactively #'slime-compile-and-load-file)))
 
