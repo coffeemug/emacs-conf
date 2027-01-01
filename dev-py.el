@@ -53,7 +53,7 @@
     (dev-py--enable-flymake-display)
     (dev-py--disable-default-checker)
     (dev-py-ruff-enable)
-    (dev-py--bind-tabs)
+    (dev-py--bind-source-keys)
     (dev-py--enable-semantic-colors)
     (dev-add-hook 'python-base-mode-hook #'my/python-eglot-ensure)
     (dev-set 'eldoc-display-functions
@@ -275,18 +275,27 @@
      t)
     (dev-py-options/body)))
 
-;;; Python indentation
+;;; Python source bindings
 
-(defun dev-py--bind-tabs ()
+(defun dev-py--bind-source-keys ()
   ;; The SLIME REPL also inherits python-base-mode-map.
   (require 'python)
   (dolist (map (list python-mode-map python-ts-mode-map))
     (keymap-set map "TAB" #'dev-py-tab)
     (keymap-set map "<backtab>" #'dev-py-backtab)
+    ;; SLIME's minor modes bind M-. directly.  Meta-click follows M-.
+    ;; Use Basedpyright through xref while Eglot manages the source.
+    (define-key map [remap slime-edit-definition]
+                '(menu-item "" xref-find-definitions
+                            :filter (lambda (cmd) (and (bound-and-true-p eglot--managed-mode)
+                                                       cmd))))
     (dev-on-disable
      (lambda ()
        (keymap-unset map "TAB" t)
-       (keymap-unset map "<backtab>" t)))))
+       (keymap-unset map "<backtab>" t)
+       (define-key map [remap slime-edit-definition] nil)))))
+
+;;; Python indentation
 
 (defun dev-py--next-indent (backward &optional minimum)
   "Cycle through Python indentation levels at point, respecting MINIMUM."
