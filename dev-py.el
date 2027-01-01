@@ -32,10 +32,13 @@
   "Switch on the Python development setup."
   (interactive)
   (unless (memq 'dev-py dev--active)
+    ;; Restore the default checker after Eglot restores its saved backends.
+    (dev-on-disable #'dev-py--restore-checker)
     (dev-enable)
     (dev-add-advice 'corfu--sort-function :around #'my/corfu-sort-after-dot)
     (push 'dev-py dev--active)
     (dev-py--enable-flymake-display)
+    (dev-py--disable-default-checker)
     (dev-py-ruff-enable)
     (dev-py--bind-tabs)
     (dev-py--enable-semantic-colors)
@@ -146,6 +149,28 @@
                      (get-text-property 0 'help-echo segment))
      segment))
   segment)
+
+(defvar-local dev-py--removed-checker nil)
+
+(defun dev-py--remove-checker ()
+  "Remove Python's standalone checker before Ruff starts Flymake."
+  (when (and (derived-mode-p 'python-base-mode)
+             (memq #'python-flymake flymake-diagnostic-functions))
+    (remove-hook 'flymake-diagnostic-functions #'python-flymake t)
+    (setq dev-py--removed-checker t)))
+
+(defun dev-py--disable-default-checker ()
+  (dev-add-hook 'python-base-mode-hook #'dev-py--remove-checker -90)
+  (dev-add-hook 'eglot-managed-mode-hook #'dev-py--remove-checker -90)
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer (dev-py--remove-checker))))
+
+(defun dev-py--restore-checker ()
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when dev-py--removed-checker
+        (add-hook 'flymake-diagnostic-functions #'python-flymake nil t)
+        (setq dev-py--removed-checker nil)))))
 
 (defun dev-py--enable-flymake-display ()
   (dev-add-advice 'flymake--tabulated-setup-1 :after #'my/flymake-compact-columns)

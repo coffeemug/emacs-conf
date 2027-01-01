@@ -263,7 +263,7 @@ With a prefix argument HERE, run Consult in the selected window."
    (list (rx buffer-start "*scratch*" buffer-end)))
   (popper-x-noisy-buffers
    (list (rx buffer-start "*"
-             (or "Messages*" "Warnings*" "EGLOT " "inferior-lisp*"
+             (or "Messages*" "Warnings*" "Flymake log*" "EGLOT " "inferior-lisp*"
                  "slime-events*" "slime-compilation*"))))
   :config
   (popper-x-mode 1))
