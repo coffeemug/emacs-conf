@@ -28,6 +28,18 @@
   (interactive)
   (call-interactively (if (use-region-p) #'slime-eval-region #'slime-eval-defun)))
 
+(defun dev-py-load-or-show-errors ()
+  "Show existing Flymake errors or compile and load the Python file."
+  (interactive)
+  (if (and (derived-mode-p 'python-mode 'python-ts-mode)
+           (bound-and-true-p flymake-mode)
+           (seq-some (lambda (diagnostic)
+                       (>= (flymake--severity (flymake-diagnostic-type diagnostic))
+                           (flymake--severity :error)))
+                     (flymake-diagnostics)))
+      (flymake-show-buffer-diagnostics)
+    (call-interactively #'slime-compile-and-load-file)))
+
 (defun dev-py-enable ()
   "Switch on the Python development setup."
   (interactive)
@@ -76,6 +88,7 @@
       ;; C-c ~ should switch modules without changing Python's working directory.
       (pcase-dolist (`(,key . ,command)
                      '(([remap slime-compile-defun] . dev-py-eval-region-or-defun)
+                       ([remap slime-compile-and-load-file] . dev-py-load-or-show-errors)
                        ([remap slime-sync-package-and-default-directory] . my/slime-sync-package)))
         (let ((previous (lookup-key python-base-mode-map key)))
           (define-key python-base-mode-map key command)
@@ -124,9 +137,20 @@
   (select-window (posn-window (event-start event)))
   (flymake-show-buffer-diagnostics))
 
-(defun my/flymake-compact-columns (_diagnostics project-root)
-  "Hide extra columns each time Flymake rebuilds a single buffer's list."
-  (unless project-root
+(defun dev-py--diagnostic-before-p (a b)
+  "Order diagnostic rows by descending severity, then ascending line."
+  (let ((left (plist-get (car a) :severity))
+        (right (plist-get (car b) :severity)))
+    (if (= left right)
+        (< (plist-get (car a) :line) (plist-get (car b) :line))
+      (> left right))))
+
+(defun my/flymake-compact-columns ()
+  "Format single-buffer diagnostics after Flymake builds the header."
+  (when (derived-mode-p 'flymake-diagnostics-buffer-mode)
+    (setq header-line-format nil
+          tabulated-list-sort-key nil
+          tabulated-list-entries (sort tabulated-list-entries #'dev-py--diagnostic-before-p))
     (let ((keep (cl-loop for field across tabulated-list-format
                          for i from 0
                          unless (member (car field) '("Col" "Origin" "Code"))
@@ -137,12 +161,32 @@
                do (setf (cdddr field) (plist-put (cdddr field) :pad-right
                                                (if (equal (car field) "Line") 4 5))))
       (dolist (entry tabulated-list-entries)
-        (setf (cadr entry) (cl-map 'vector (lambda (i) (aref (cadr entry) i)) keep)))
-      (when (member (car tabulated-list-sort-key) '("Col" "Origin" "Code"))
-        (setq tabulated-list-sort-key nil)))))
+        (setf (cadr entry) (cl-map 'vector (lambda (i) (aref (cadr entry) i)) keep))))))
+
+(defun dev-py--dim-zero-counts (segment)
+  "Gray out zero counts and their icons in Doom's full Flymake display."
+  (when (or (eq doom-modeline-check 'full)
+            (and (eq doom-modeline-check 'auto) (not doom-modeline--limited-width-p)))
+    (let ((replacements
+           (cl-loop for (kind . face) in '((error . doom-modeline-urgent)
+                                           (warning . doom-modeline-warning)
+                                           (note . doom-modeline-info))
+                    when (zerop (alist-get kind doom-modeline--flymake-counts))
+                    collect (cons face 'dev-theme-zero-count-face))))
+      ;; Icons nest the severity face inside :inherit alongside their font.
+      ;; Only modify the rendered segment, never Doom's cached icons.
+      (when replacements
+        (cl-loop for start = 0 then end
+                 while (< start (length segment))
+                 for end = (next-single-property-change start 'face segment (length segment))
+                 for face = (get-text-property start 'face segment)
+                 for dimmed = (cl-sublis replacements face)
+                 unless (equal face dimmed)
+                 do (put-text-property start end 'face dimmed segment))))))
 
 (defun my/modeline-flymake-tooltip (segment)
   (when (and segment (> (length segment) 0))
+    (dev-py--dim-zero-counts segment)
     (put-text-property
      0 (length segment) 'help-echo
      (string-replace "Display minor mode menu" "Browse diagnostics"
@@ -173,7 +217,7 @@
         (setq dev-py--removed-checker nil)))))
 
 (defun dev-py--enable-flymake-display ()
-  (dev-add-advice 'flymake--tabulated-setup-1 :after #'my/flymake-compact-columns)
+  (dev-add-hook 'tabulated-list-revert-hook #'my/flymake-compact-columns)
   (when (fboundp 'doom-modeline--check-keymap)
     (let* ((map (doom-modeline--check-keymap 'flymake))
            (down (lookup-key map [mode-line down-mouse-1]))

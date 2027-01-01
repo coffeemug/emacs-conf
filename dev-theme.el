@@ -34,6 +34,10 @@
   '((t (:foreground "#75808f")))
   "Operators." :group 'dev-theme)
 
+(defface dev-theme-zero-count-face
+  '((t (:foreground "#8994a6")))
+  "Modeline diagnostic icons and counts when zero." :group 'dev-theme)
+
 (defface dev-theme-punctuation-face
   '((t (:foreground "#8994a6")))
   "Separators and punctuation." :group 'dev-theme)
