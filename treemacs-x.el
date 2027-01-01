@@ -17,6 +17,9 @@
 (defvar treemacs-x--root nil
   "Directory passed to `treemacs-x-show', shared by all frames.")
 
+(autoload 'pretty-menu-show
+  (expand-file-name "pretty-menu" (file-name-directory (or load-file-name buffer-file-name))))
+
 ;;; Mouse controls
 
 (defun treemacs-x--press (event)
@@ -38,11 +41,40 @@
           (treemacs-single-click-expand-action event)))
       (treemacs-x--sync))))
 
+(defconst treemacs-x--file-actions
+  '(("Rename" treemacs-rename-file "pencil" ?r)
+    ("Delete" treemacs-delete-file "trash" ?d)
+    ("Copy path (absolute)" treemacs-copy-absolute-path-at-point "copy" ?a)
+    ("Copy path (relative)" treemacs-copy-relative-path-at-point "link" ?p)
+    ("Copy filename" treemacs-copy-filename-at-point "file" ?y)))
+
+(defconst treemacs-x--folder-actions
+  '(("New file" treemacs-create-file "file_added" ?f)
+    ("New folder" treemacs-create-dir "file_directory" ?n)
+    ("Rename" treemacs-rename-file "pencil" ?r)
+    ("Delete" treemacs-delete-file "trash" ?d)
+    ("Copy path (absolute)" treemacs-copy-absolute-path-at-point "copy" ?a)
+    ("Copy path (relative)" treemacs-copy-relative-path-at-point "link" ?p)
+    ("Copy folder name" treemacs-copy-filename-at-point "file_directory" ?y)))
+
+(defconst treemacs-x--root-actions
+  '(("New file" treemacs-create-file "file_added" ?f)
+    ("New folder" treemacs-create-dir "file_directory" ?n)))
+
 (defun treemacs-x--file-menu (event)
-  "Show file operations for the clicked tree node."
+  "Show actions for the clicked node, or create at the root on empty space."
   (interactive "e")
   (mouse-set-point event)
-  (treemacs-x-files/body))
+  (pcase (treemacs--prop-at-point :state)
+    ((or 'file-node-open 'file-node-closed)
+     (pretty-menu-show event treemacs-x--file-actions))
+    ((or 'dir-node-open 'dir-node-closed)
+     (pretty-menu-show event treemacs-x--folder-actions))
+    (_
+     ;; Treemacs derives the creation directory from the button on this line.
+     (save-excursion
+       (goto-char (point-min))
+       (pretty-menu-show event treemacs-x--root-actions)))))
 
 (defun treemacs-x--resize (event)
   "Drag the tree's right edge in pixels, keeping the original grab offset."
@@ -137,22 +169,6 @@
          ([down-mouse-1] . treemacs-x--press)
          ([mouse-1] . treemacs-x--click)
          ([double-mouse-1] . treemacs-x--click)))
-
-(use-package hydra
-  :after treemacs
-  :config
-  (defhydra treemacs-x-files (:exit t)
-    ("c f" treemacs-create-file "New file" :column "Files")
-    ("c d" treemacs-create-dir "New folder")
-    ("R" treemacs-rename-file "Rename")
-    ("m" treemacs-move-file "Move to…")
-    ("d" treemacs-delete-file "Delete")
-    ("y a" treemacs-copy-absolute-path-at-point "Absolute" :column "Copy path")
-    ("y r" treemacs-copy-relative-path-at-point "Relative")
-    ("y n" treemacs-copy-filename-at-point "Filename")
-    ("y p" treemacs-copy-project-path-at-point "Project root")
-    ("q" nil nil)
-    ("<escape>" nil nil)))
 
 (use-package treemacs-nerd-icons
   :after treemacs
@@ -363,8 +379,9 @@ left to treemacs; ARG is passed on to it."
 (defun treemacs-x--hover-update ()
   "Put the hover highlight on the tree line under the mouse, if there is one."
   (let ((mouse (mouse-pixel-position)))
-    ;; Timers still run while the divider drag waits for mouse events.
-    (unless (or (eq track-mouse 'dragging)
+    ;; Timers still run inside the menu and divider drag event loops.
+    (unless (or (bound-and-true-p pretty-menu-active)
+                (eq track-mouse 'dragging)
                 (equal mouse treemacs-x--hover-mouse))
       (setq treemacs-x--hover-mouse mouse)
       (let* ((frame (car mouse))
@@ -404,6 +421,8 @@ left to treemacs; ARG is passed on to it."
     (setq treemacs-x--hover-mouse nil))
   (when treemacs-x--hover-overlay
     (delete-overlay treemacs-x--hover-overlay)))
+
+(add-hook 'pretty-menu-open-hook #'treemacs-x--hover-clear)
 
 (defun treemacs-x-hide ()
   "Close the side panel in every frame and forget the current root."

@@ -26,8 +26,9 @@
 
 (defun pretty-menu--render (items title)
   "Render ITEMS and optional TITLE, recording selectable row numbers."
-  (let* ((width (apply #'max 22 (mapcar (lambda (i) (string-width (car i))) items)))
-         (width (max width (min 54 (string-width (or title "")))))
+  ;; The heading can also use the space occupied by icons and shortcuts.
+  (let* ((label-width (cl-loop for item in items maximize (string-width (car item))))
+         (width (max label-width (- (min 59 (string-width (or title ""))) 5)))
          (index 0))
     (with-current-buffer (get-buffer-create pretty-menu--buffer)
       (erase-buffer)

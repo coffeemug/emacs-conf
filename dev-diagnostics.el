@@ -1,5 +1,8 @@
 ;;; dev-diagnostics.el --- Shared Flymake display and navigation  -*- lexical-binding: t; -*-
 
+(autoload 'pretty-menu-show
+  (expand-file-name "pretty-menu" (file-name-directory (or load-file-name buffer-file-name))))
+
 ;;; Flymake
 
 (use-package flymake
@@ -106,10 +109,37 @@
      segment))
   segment)
 
+(defun dev-diagnostics--menu (event)
+  "Move point as usual, showing actions only on a Flymake diagnostic."
+  (interactive "e")
+  (mouse-set-point event)
+  (when-let* ((diagnostics (and (bound-and-true-p flymake-mode)
+                                (flymake-diagnostics (point)))))
+    (let ((text (mapconcat #'flymake-diagnostic-text diagnostics "\n")))
+      (pretty-menu-show
+       event
+       (append
+        (when (and (bound-and-true-p eglot--managed-mode)
+                   (eglot-server-capable :codeActionProvider))
+          '(("Code actions…" eglot-code-actions "light_bulb" ?a)))
+        `(("Copy diagnostic" ,(lambda () (kill-new text)) "copy" ?c)
+          ("Next problem" flymake-goto-next-error "arrow_down" ?n)
+          ("Previous problem" flymake-goto-prev-error "arrow_up" ?p)
+          ("All buffer problems" flymake-show-buffer-diagnostics "list_unordered" ?l)))
+       (string-join (split-string text) " ")))))
+
 ;;; Activation
+
+(defun dev-diagnostics--bind-menu ()
+  "Use the diagnostic menu in Flymake buffers until `dev-disable'."
+  (require 'flymake)
+  (let ((old (lookup-key flymake-mode-map [mouse-3])))
+    (define-key flymake-mode-map [mouse-3] #'dev-diagnostics--menu)
+    (dev-on-disable (lambda () (define-key flymake-mode-map [mouse-3] old)))))
 
 (defun dev-diagnostics-enable ()
   "Install the diagnostics list and modeline controls until `dev-disable'."
+  (dev-diagnostics--bind-menu)
   (dev-add-advice 'flymake-show-buffer-diagnostics :after
                   #'my/flymake-select-diagnostics)
   (dev-add-hook 'tabulated-list-revert-hook #'my/flymake-compact-columns)

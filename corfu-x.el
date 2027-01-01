@@ -1,10 +1,12 @@
 ;;; corfu-x.el --- Completion popup appearance and behavior -*- lexical-binding: t; -*-
 
+(defconst corfu-x-row-spacing 4 "Extra pixels between popup rows.")
+
 (defun my/corfu-row-spacing (buffer)
   "Space completion rows before Corfu measures the popup height."
   (when (and (display-graphic-p) (equal (buffer-name buffer) " *corfu*"))
     (with-current-buffer buffer
-      (setq-local line-spacing 4)
+      (setq-local line-spacing corfu-x-row-spacing)
       ;; The scrollbar sits in the fringe, including the padding beside it.
       (setf (alist-get 'fringe face-remapping-alist) '(corfu-default fringe)
             ;; Thumb rows use their own bitmap faces. Keep the thumb's
