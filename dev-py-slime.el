@@ -215,6 +215,8 @@
 (defvar-local dev-py--repl-uri nil)
 (defvar-local dev-py--repl-server nil)
 (defvar-local dev-py--repl-version 0)
+(defvar-local dev-py--repl-checked-version nil)
+(defvar-local dev-py--repl-confirmed-version nil)
 (defvar-local dev-py--repl-first-line nil)
 (defvar-local dev-py--repl-timer nil)
 (defvar-local dev-py--repl-errors nil)
@@ -339,7 +341,7 @@
         (when (and dev-py--repl-first-line (eq server dev-py--repl-server)
                    (equal dev-py--repl-version (plist-get params :version)))
           (mapc #'delete-overlay dev-py--repl-errors)
-          (setq dev-py--repl-errors nil)
+          (setq dev-py--repl-errors nil dev-py--repl-checked-version dev-py--repl-version)
           (save-excursion
             (seq-doseq (diag (plist-get params :diagnostics))
               (let* ((range (plist-get diag :range))
@@ -350,14 +352,19 @@
                                          "reportOptionalCall" "reportAttributeAccessIssue"))
                                (and dev-py--repl-preamble
                                     (equal (plist-get diag :code) "reportUndefinedVariable"))))
-                  (let ((overlay (make-overlay (dev-py--repl-position start)
-                                               (dev-py--repl-position (plist-get range :end)))))
-                    (overlay-put overlay 'face 'flymake-error)
+                  (let* ((type (pcase (plist-get diag :severity)
+                                 (1 :error) (2 :warning) (_ :note)))
+                         (overlay (make-overlay (dev-py--repl-position start)
+                                                (dev-py--repl-position (plist-get range :end)))))
+                    (overlay-put overlay 'dev-py-severity type)
+                    (overlay-put overlay 'face
+                                 (pcase type (:error 'flymake-error)
+                                        (:warning 'flymake-warning) (_ 'flymake-note)))
                     (overlay-put overlay 'help-echo (plist-get diag :message))
                     (overlay-put overlay 'dev-diagnostic
                                  (flymake-make-diagnostic
                                   (current-buffer) (overlay-start overlay) (overlay-end overlay)
-                                  :error (plist-get diag :message)))
+                                  type (plist-get diag :message)))
                     (push overlay dev-py--repl-errors))))))))
     (apply original server method params)))
 
@@ -368,7 +375,32 @@
         dev-py--repl-timer (run-with-idle-timer 0.2 nil #'dev-py--repl-check
                                                 (current-buffer))))
 
+(defun dev-py--repl-confirm-error (_end-of-input)
+  "Consume the first RET on a type error, leaving SLIME to handle the next."
+  (when (and (eq this-command 'slime-repl-return)
+             (slime-input-complete-p slime-repl-input-start-mark (point-max)))
+    ;; RET can beat the idle timer. Give the server a bounded chance to reply.
+    (when dev-py--repl-timer
+      (cancel-timer dev-py--repl-timer)
+      (dev-py--repl-check (current-buffer)))
+    (let ((deadline (+ (float-time) 0.4)))
+      (while (and dev-py--repl-first-line
+                  (not (equal dev-py--repl-checked-version dev-py--repl-version))
+                  (< (float-time) deadline))
+        (accept-process-output nil 0.02)))
+    (unless (and (eq last-command 'dev-py--repl-confirm-error)
+                 (equal dev-py--repl-confirmed-version dev-py--repl-version))
+      (when-let* ((error-overlay
+                   (seq-find (lambda (o) (eq (overlay-get o 'dev-py-severity) :error))
+                             dev-py--repl-errors)))
+        (setq this-command 'dev-py--repl-confirm-error
+              dev-py--repl-confirmed-version dev-py--repl-version)
+        (message "Type error — press RET again to evaluate anyway. %s"
+                 (car (split-string (overlay-get error-overlay 'help-echo) "\n")))
+        t))))
+
 (defun dev-py--repl-enable-checks ()
+  (add-hook 'slime-repl-return-hooks #'dev-py--repl-confirm-error 90 t)
   (add-hook 'after-change-functions #'dev-py--repl-edited nil t)
   (add-hook 'kill-buffer-hook #'dev-py--repl-close-document nil t))
 
