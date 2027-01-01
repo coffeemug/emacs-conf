@@ -17,6 +17,7 @@
 (declare-function eglot--hover-info "eglot")
 (declare-function jsonrpc-request "jsonrpc")
 (declare-function slime-connected-p "slime")
+(declare-function slime-eval-async "slime")
 (declare-function meta-down-p "modifier-keys")
 (declare-function slime-lisp-implementation-name "slime")
 (declare-function slime-symbol-at-point "slime")
@@ -86,11 +87,17 @@
                 ((not (or (posn-area pos) (posn-string pos)
                           (and (not meta) (mouse-posn-property pos 'help-echo))))))
       (with-current-buffer (window-buffer win)
-        (when (and (derived-mode-p 'python-base-mode)
-                   (bound-and-true-p eglot--managed-mode) (or meta eldoc-mode))
+        (when (if (derived-mode-p 'slime-repl-mode)
+                  (and meta (slime-connected-p)
+                       (equal (slime-lisp-implementation-name) "python"))
+                (and (derived-mode-p 'python-base-mode)
+                     (bound-and-true-p eglot--managed-mode) (or meta eldoc-mode)))
           (save-excursion
             (goto-char pt)
-            (when (and (looking-at-p "\\sw\\|\\s_") (not (nth 8 (syntax-ppss))))
+            ;; Earlier REPL output can contain unmatched quotes.
+            (when (and (looking-at-p "\\sw\\|\\s_")
+                       (or (derived-mode-p 'slime-repl-mode)
+                           (not (nth 8 (syntax-ppss)))))
               (skip-syntax-backward "w_")
               (list win (current-buffer) (point) (buffer-chars-modified-tick) meta))))))))
 
@@ -99,24 +106,36 @@
   (and (eq target my/python-hover-target)
        (equal target (my/python-hover-symbol (mouse-pixel-position) (meta-down-p)))))
 
+(defun my/python-hover-show-link (target)
+  "Underline TARGET if it is still under the mouse with Meta held."
+  (when (my/python-hover-current-p target)
+    (with-current-buffer (nth 1 target)
+      (save-excursion
+        (goto-char (nth 2 target))
+        (skip-syntax-forward "w_")
+        (let ((link (make-overlay (nth 2 target) (point))))
+          (overlay-put link 'window (car target))
+          (overlay-put link 'face '(:underline t))
+          (overlay-put link 'pointer 'hand)
+          (setq my/python-hover-link link))))))
+
 (defun my/python-hover-definition (target)
-  "Underline TARGET only if the language server finds a definition."
-  (when-let* ((server (eglot-current-server)))
-    (jsonrpc-async-request
-     server :textDocument/definition (eglot--TextDocumentPositionParams)
-     :success-fn
-     (lambda (locations)
-       (when (and (length> locations 0) (my/python-hover-current-p target))
-         (with-current-buffer (nth 1 target)
-           (save-excursion
-             (goto-char (nth 2 target))
-             (skip-syntax-forward "w_")
-             (let ((link (make-overlay (nth 2 target) (point))))
-               (overlay-put link 'window (car target))
-               (overlay-put link 'face '(:underline t))
-               (overlay-put link 'pointer 'hand)
-               (setq my/python-hover-link link))))))
-     :error-fn #'ignore :timeout 2)))
+  "Look up TARGET without moving point or jumping to the result."
+  (if (derived-mode-p 'slime-repl-mode)
+      ;; The REPL's Jedi fallback uses the actual cursor, not the mouse.
+      (when-let* ((name (slime-symbol-at-point)))
+        (slime-eval-async
+            `(swank:find-definition-for-thing (swank-common:resolve-name ,name))
+          (lambda (location)
+            (when (eq (car-safe location) :location)
+              (my/python-hover-show-link target)))))
+    (when-let* ((server (eglot-current-server)))
+      (jsonrpc-async-request
+       server :textDocument/definition (eglot--TextDocumentPositionParams)
+       :success-fn (lambda (locations)
+                     (when (length> locations 0)
+                       (my/python-hover-show-link target)))
+       :error-fn #'ignore :timeout 2))))
 
 (defun my/python-hover-request (target)
   "Request a definition with Meta held, or ordinary hover text otherwise."

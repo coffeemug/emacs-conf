@@ -19,6 +19,42 @@
       (slime-py-set-repl-to-frame)
     (slime-switch-to-output-buffer)))
 
+(defun dev-py--show-repl-definition (location)
+  "Visit LOCATION in the last editor window, leaving the REPL panel open."
+  (if (not location)
+      (message "Definition not found.")
+    (slime-push-definition-stack)
+    (when-let* ((popup (window-parameter nil 'window-side))
+                (editor (get-mru-window nil nil t t)))
+      (select-window editor))
+    (slime-pop-to-location location)))
+
+(defun dev-py-repl-find-definition ()
+  "Find the live object's source, falling back to Jedi for names like range."
+  (interactive)
+  (if (and (slime-connected-p) (equal (slime-lisp-implementation-name) "python"))
+      (let ((name (or (slime-symbol-at-point) (user-error "No Python name at point")))
+            (origin (selected-window))
+            (pos (point)))
+        (slime-eval-async
+            `(swank:find-definition-for-thing (swank-common:resolve-name ,name))
+          (lambda (location)
+            (if location
+                (dev-py--show-repl-definition location)
+              ;; Jedi asks Emacs for the selected window's current input.
+              (when (and (eq origin (selected-window))
+                         (eq (current-buffer) (window-buffer origin))
+                         (= pos (point)) (equal name (slime-symbol-at-point)))
+                (slime-eval-async '(swank:find-definition)
+                  #'dev-py--show-repl-definition))))))
+    (call-interactively #'slime-edit-definition)))
+
+(defun dev-py--bind-repl-definition ()
+  (let* ((key [remap slime-edit-definition])
+         (previous (lookup-key slime-repl-mode-map key)))
+    (define-key slime-repl-mode-map key #'dev-py-repl-find-definition)
+    (dev-on-disable (lambda () (define-key slime-repl-mode-map key previous)))))
+
 (define-minor-mode dev-py-repl-keys-mode
   "Make the project's SLIME REPL accessible from every buffer."
   :global t
@@ -53,6 +89,7 @@
     (dev-py--enable-flymake-display)
     (dev-py--disable-default-checker)
     (dev-py-ruff-enable)
+    (dev-py--setup-typeshed)
     (dev-py--bind-source-keys)
     (dev-py--enable-semantic-colors)
     (dev-add-hook 'python-base-mode-hook #'my/python-eglot-ensure)
@@ -75,6 +112,7 @@
                            :error))
       (dev-py--slime-hooks-on)
       (require 'slime-presentations)
+      (dev-py--bind-repl-definition)
       ;; SLIME attaches this map to live objects, including REPL results.
       (let ((previous (lookup-key slime-presentation-map [mouse-1])))
         (define-key slime-presentation-map [mouse-1]
@@ -196,6 +234,38 @@
   segment)
 
 (defvar-local dev-py--removed-checker nil)
+
+(defun dev-py--quiet-typeshed ()
+  "Keep navigation but disable Flymake in bundled typeshed stubs."
+  (when (and (bound-and-true-p flymake-mode)
+             (derived-mode-p 'python-base-mode)
+             buffer-file-name
+             (string-match-p
+              (rx "/" (or "site-packages/" "dist-packages/" "jedi/third_party/"
+                          "basedpyright/dist/" "pyright/dist/")
+                  (optional (* any) "/")
+                  (or "typeshed" "typeshed-fallback") "/"
+                  (* any) ".pyi" eos)
+              buffer-file-name))
+    ;; Ignore late diagnostic reports from the still-running server.
+    (when (bound-and-true-p eglot--flymake-report-fn)
+      (setq-local eglot--flymake-report-fn nil))
+    (flymake-mode -1)))
+
+(defun dev-py--setup-typeshed ()
+  ;; Eglot and Ruff can both enable Flymake after the major mode starts.
+  (dev-add-hook 'python-base-mode-hook #'dev-py--quiet-typeshed 95)
+  (dev-add-hook 'eglot-managed-mode-hook #'dev-py--quiet-typeshed 95)
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (bound-and-true-p flymake-mode)
+        (dev-py--quiet-typeshed)
+        (unless flymake-mode
+          (let ((stub buffer))
+            (dev-on-disable
+             (lambda ()
+               (when (buffer-live-p stub)
+                 (with-current-buffer stub (flymake-mode 1)))))))))))
 
 (defun dev-py--remove-checker ()
   "Remove Python's standalone checker before Ruff starts Flymake."
