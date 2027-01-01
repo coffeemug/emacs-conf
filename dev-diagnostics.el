@@ -1,7 +1,10 @@
 ;;; dev-diagnostics.el --- Shared Flymake display and navigation  -*- lexical-binding: t; -*-
 
-(autoload 'pretty-menu-show
-  (expand-file-name "pretty-menu" (file-name-directory (or load-file-name buffer-file-name))))
+(let ((file (expand-file-name "pretty-menu"
+                              (file-name-directory (or load-file-name buffer-file-name)))))
+  (autoload 'pretty-menu-show file)
+  (autoload 'pretty-tooltip-show file)
+  (autoload 'pretty-tooltip-hide file))
 
 ;;; Flymake
 
@@ -109,6 +112,77 @@
      segment))
   segment)
 
+(defvar dev-diagnostics--hover nil
+  "Window and diagnostics currently under the pointer.")
+(defvar dev-diagnostics--timer nil)
+
+(defun dev-diagnostics--at-mouse (mouse)
+  "Return the window and Flymake diagnostics at pixel position MOUSE."
+  (pcase-let ((`(,frame ,x . ,y) mouse))
+    (when-let* (((eq frame (selected-frame))) ((display-graphic-p frame))
+                ((wholenump x)) ((wholenump y))
+                (pos (posn-at-x-y x y frame))
+                ((not (posn-area pos)))
+                (win (posn-window pos)) ((window-live-p win))
+                (pt (posn-point pos)) ((integerp pt)))
+      (with-current-buffer (window-buffer win)
+        (when-let* (((bound-and-true-p flymake-mode))
+                    (overlay (cdr (get-char-property-and-overlay pt 'help-echo win)))
+                    ((overlay-get overlay 'flymake-diagnostic))
+                    (diags (flymake-diagnostics pt)))
+          (cons win diags))))))
+
+(defun dev-diagnostics--hide ()
+  "Stop tracking the pointer and dismiss any diagnostic tooltip."
+  (when dev-diagnostics--timer
+    (cancel-timer dev-diagnostics--timer)
+    (setq dev-diagnostics--timer nil dev-diagnostics--hover nil)
+    (when (featurep 'pretty-menu) (pretty-tooltip-hide))))
+
+(defun dev-diagnostics--entry (diag)
+  "Choose an icon and face for DIAG."
+  (let ((severity (flymake--severity (flymake-diagnostic-type diag))))
+    (append (cond ((>= severity (flymake--severity :error)) '("stop" error))
+                  ((>= severity (flymake--severity :warning)) '("alert" warning))
+                  (t '("info" font-lock-function-name-face)))
+            (list (flymake-diagnostic-text diag)))))
+
+(defun dev-diagnostics--update (show)
+  "Check that the tooltip still applies, displaying it on the first tick SHOW."
+  (let ((mouse (mouse-pixel-position)))
+    (cond
+     ((or (active-minibuffer-window) (not (frame-focus-state))
+          (bound-and-true-p pretty-menu-active)
+          (not (equal dev-diagnostics--hover (dev-diagnostics--at-mouse mouse))))
+      (dev-diagnostics--hide))
+     (show
+      (pretty-tooltip-show (cdr mouse)
+                           (mapcar #'dev-diagnostics--entry (cdr dev-diagnostics--hover)))))))
+
+(defun dev-diagnostics--show-help (original help)
+  "Route Flymake mouse help to a tooltip and delegate other HELP to ORIGINAL."
+  (let ((target (and (stringp help)
+                     (dev-diagnostics--at-mouse (mouse-pixel-position)))))
+    (if (not target)
+        (when original (funcall original help))
+      (unless (equal target dev-diagnostics--hover)
+        (dev-diagnostics--hide)
+        (setq dev-diagnostics--hover target
+              dev-diagnostics--timer
+              (run-at-time 0.12 0.08
+                           (let ((first t))
+                             (lambda ()
+                               (dev-diagnostics--update first)
+                               (setq first nil)))))))))
+
+(defun dev-diagnostics--enable-tooltip ()
+  "Enable diagnostic tooltips until `dev-disable'."
+  (dev-set 'show-help-function
+           (apply-partially #'dev-diagnostics--show-help show-help-function))
+  (dev-add-hook 'pre-command-hook #'dev-diagnostics--hide)
+  (dev-add-hook 'pretty-menu-open-hook #'dev-diagnostics--hide)
+  (dev-on-disable #'dev-diagnostics--hide))
+
 (defun dev-diagnostics--eglot-fixes (diag)
   "Request quick fixes with only DIAG in the LSP diagnostic context."
   (when-let* ((server (and (bound-and-true-p eglot--managed-mode)
@@ -168,6 +242,7 @@
 (defun dev-diagnostics-enable ()
   "Install the diagnostics list and modeline controls until `dev-disable'."
   (dev-diagnostics--bind-menu)
+  (dev-diagnostics--enable-tooltip)
   (dev-add-advice 'flymake-show-buffer-diagnostics :after
                   #'my/flymake-select-diagnostics)
   (dev-add-hook 'tabulated-list-revert-hook #'my/flymake-compact-columns)

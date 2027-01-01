@@ -120,6 +120,64 @@
                (t (throw 'done (seq-find (lambda (item) (eq event (nth 3 item))) items)))))))
       (delete-overlay highlight))))
 
+(defun pretty-menu--show-frame (buffer xy handler)
+  "Show BUFFER at XY with shared popup styling and position HANDLER."
+  (let ((posframe-mouse-banish-function #'ignore))
+    (posframe-show
+     buffer :position xy :poshandler handler
+     :border-width (or (bound-and-true-p corfu-border-width) 1)
+     :border-color (if (facep 'corfu-border)
+                       (face-background 'corfu-border nil t)
+                     (face-foreground 'shadow nil t))
+     :background-color (face-background (if (facep 'corfu-default)
+                                           'corfu-default 'default) nil t)
+     :left-fringe 0 :right-fringe 0)))
+
+(defconst pretty-tooltip--buffer " *pretty-tooltip*")
+
+(defun pretty-tooltip--position (info)
+  "Place the tooltip below or above the pointer without covering it."
+  (pcase-let* ((`(,x . ,y) (plist-get info :position))
+               (width (plist-get info :posframe-width))
+               (height (plist-get info :posframe-height))
+               (gap (frame-char-height (plist-get info :parent-frame))))
+    (cons (max 0 (min x (- (plist-get info :parent-frame-width) width)))
+          (if (<= (+ y gap height) (plist-get info :parent-frame-height))
+              (+ y gap)
+            (max 0 (- y gap height))))))
+
+(defun pretty-tooltip-show (xy entries)
+  "Display (ICON FACE MESSAGE) ENTRIES near frame pixel coordinates XY."
+  (let ((buffer (get-buffer-create pretty-tooltip--buffer))
+        (columns (min 68 (max 20 (- (frame-width) 8)))))
+    (with-current-buffer buffer
+      (erase-buffer)
+      (setq-local cursor-type nil
+                  line-spacing (or (bound-and-true-p corfu-x-row-spacing) 4))
+      (pcase-dolist (`(,icon ,face ,text) entries)
+        (unless (bobp) (insert (propertize "\n" 'line-spacing 8)))
+        (let ((start (point))
+              (fill-column columns)
+              (fill-prefix "    "))
+          (insert fill-prefix (string-join (split-string text) " "))
+          (fill-region start (point-max))
+          (goto-char start)
+          (delete-char 4)
+          (insert " " (nerd-icons-octicon (concat "nf-oct-" icon) :face face :height 0.9) "  ")
+          (goto-char (point-max))))
+      (goto-char (point-min))
+      (while (not (eobp))
+        (end-of-line)
+        (insert "  ")
+        (forward-line 1))
+      (goto-char (point-min)))
+    (pretty-menu--show-frame buffer xy #'pretty-tooltip--position)))
+
+(defun pretty-tooltip-hide ()
+  "Dismiss the diagnostic tooltip."
+  (when (get-buffer pretty-tooltip--buffer)
+    (posframe-hide pretty-tooltip--buffer)))
+
 (defun pretty-menu--popup (event items title)
   "Display ITEMS at EVENT with optional TITLE and return the chosen item."
   ;; Native mouse-face and help-echo processing happens before read-event.
@@ -129,21 +187,11 @@
          (show-help-function nil)
          (mouse-autoselect-window nil)
          (xy (pretty-menu--frame-xy (event-start event)))
-         (buffer (pretty-menu--render items title))
-         (posframe-mouse-banish-function #'ignore))
+         (buffer (pretty-menu--render items title)))
     (run-hooks 'pretty-menu-open-hook)
     (unwind-protect
         (progn
-          (posframe-show
-           buffer :position xy
-           :poshandler #'pretty-menu--position
-           :border-width (or (bound-and-true-p corfu-border-width) 1)
-           :border-color (if (facep 'corfu-border)
-                             (face-background 'corfu-border nil t)
-                           (face-foreground 'shadow nil t))
-           :background-color (face-background (if (facep 'corfu-default)
-                                                  'corfu-default 'default) nil t)
-           :left-fringe 0 :right-fringe 0)
+          (pretty-menu--show-frame buffer xy #'pretty-menu--position)
           (pretty-menu--read buffer items))
       (posframe-hide buffer))))
 
