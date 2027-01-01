@@ -81,7 +81,7 @@
         (dev-on-disable
          (lambda () (define-key slime-presentation-map [mouse-1] previous))))
       (let ((previous (lookup-key slime-inspector-mode-map ",")))
-        (define-key slime-inspector-mode-map "," #'slime-py-inspector-options)
+        (define-key slime-inspector-mode-map "," #'dev-py-inspector-options)
         (dev-on-disable
          (lambda () (define-key slime-inspector-mode-map "," previous))))
       ;; Swanky doesn't implement compile-defun.  Use C-c C-c for evaluation.
@@ -231,24 +231,48 @@
     (dev-add-advice 'doom-modeline--flymake-render :filter-return
                     #'my/modeline-flymake-tooltip)))
 
-(defun dev-py--inspector-options-pre-command ()
-  ;; Popper can reuse the menu window for the refreshed inspector.
-  ;; Only exit if the menu is actually visible.
-  (if (setq transient--window (get-buffer-window transient--buffer))
-      (transient--do-exit)
-    (transient--do-stay)))
+;;; Inspector options
 
-(defun dev-py-toggle-inspector-options ()
-  "Show hidden options or return to the inspector after the menu closes."
+(defvar hydra-hint-display-type)
+
+(defun dev-py--close-inspector-hydra ()
+  (when (and (bound-and-true-p hydra-curr-map)
+             (eq hydra-curr-map dev-py-options/keymap))
+    (let ((hydra-hint-display-type 'message))
+      (hydra-keyboard-quit))))
+
+(defun dev-py--set-inspector-options (options keys)
+  (slime-py--inspector-update `(inspector:set-filter-options ',keys))
+  ;; Rebuild immediately from the requested state.  SLIME refreshes
+  ;; the inspector asynchronously, so a new query could be stale.
+  (dev-py--show-inspector-options options keys))
+
+(defun dev-py-inspector-options ()
+  "Toggle filters in the current Swanky inspector view until dismissed."
   (interactive)
-  (if (transient-active-prefix 'slime-py-inspector-options)
-      (transient-show)
-    (pop-to-buffer (slime-inspector-buffer))))
+  (require 'hydra)
+  (if-let* ((options (slime-eval '(inspector:inspector-view-options))))
+      (progn
+        (add-hook 'kill-buffer-hook #'dev-py--close-inspector-hydra nil t)
+        (dev-py--show-inspector-options
+         options (cl-loop for (key _ on) in options when on collect key)))
+    (message "No options")))
 
-(with-eval-after-load 'slime-py
-  (transient-append-suffix 'slime-py-inspector-options "q"
-    '("," "toggle options" dev-py-toggle-inspector-options
-      :transient dev-py--inspector-options-pre-command)))
+(defun dev-py--show-inspector-options (options enabled)
+  (let ((hydra-hint-display-type 'message))
+    (eval
+     `(defhydra dev-py-options (:exit t)
+        "Options"
+        ,@(cl-loop for (key label) in options
+                   for on = (member key enabled)
+                   for next = (if on (remove key enabled) (cons key enabled))
+                   collect (list key `(dev-py--set-inspector-options ',options ',next)
+                                 (if on (concat "✓ " label) label)))
+        ("r" (dev-py--set-inspector-options ',options nil) "reset")
+        ("," nil "close")
+        ("q" nil))
+     t)
+    (dev-py-options/body)))
 
 ;;; Python indentation
 
