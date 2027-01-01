@@ -17,6 +17,7 @@
 (declare-function eglot--hover-info "eglot")
 (declare-function jsonrpc-request "jsonrpc")
 (declare-function slime-connected-p "slime")
+(declare-function meta-down-p "modifier-keys")
 (declare-function slime-lisp-implementation-name "slime")
 (declare-function slime-symbol-at-point "slime")
 (declare-function slime-py-help-symbol "slime-py-help")
@@ -57,9 +58,13 @@
 (defvar my/python-hover-mouse nil)
 (defvar my/python-hover-target nil)
 (defvar my/python-hover-message nil)
+(defvar my/python-hover-link nil)
 
 (defun my/python-hover-clear ()
   "Cancel pending mouse help and restore point's ElDoc if still applicable."
+  (when my/python-hover-link
+    (delete-overlay my/python-hover-link)
+    (setq my/python-hover-link nil))
   (when (and my/python-hover-message
              (equal (current-message) my/python-hover-message)
              (not (active-minibuffer-window)))
@@ -68,8 +73,8 @@
   (setq my/python-hover-message nil
         my/python-hover-target nil))
 
-(defun my/python-hover-symbol (mouse)
-  "Identify the Python symbol under MOUSE, leaving existing mouse help alone."
+(defun my/python-hover-symbol (mouse meta)
+  "Identify the Python symbol under MOUSE, prioritizing links when META is held."
   (pcase-let ((`(,frame ,x . ,y) mouse))
     (when-let* (((wholenump x)) ((wholenump y))
                 ((frame-live-p frame)) ((frame-focus-state frame))
@@ -79,41 +84,64 @@
                 ((window-live-p win))
                 (pt (posn-point pos))
                 ((not (or (posn-area pos) (posn-string pos)
-                          (mouse-posn-property pos 'help-echo)))))
+                          (and (not meta) (mouse-posn-property pos 'help-echo))))))
       (with-current-buffer (window-buffer win)
         (when (and (derived-mode-p 'python-base-mode)
-                   (bound-and-true-p eglot--managed-mode) eldoc-mode)
+                   (bound-and-true-p eglot--managed-mode) (or meta eldoc-mode))
           (save-excursion
             (goto-char pt)
             (when (and (looking-at-p "\\sw\\|\\s_") (not (nth 8 (syntax-ppss))))
               (skip-syntax-backward "w_")
-              (list win (current-buffer) (point) (buffer-chars-modified-tick)))))))))
+              (list win (current-buffer) (point) (buffer-chars-modified-tick) meta))))))))
 
 (defun my/python-hover-current-p (target)
   "Return non-nil if TARGET is still active and under the mouse."
   (and (eq target my/python-hover-target)
-       (equal target (my/python-hover-symbol (mouse-pixel-position)))))
+       (equal target (my/python-hover-symbol (mouse-pixel-position) (meta-down-p)))))
+
+(defun my/python-hover-definition (target)
+  "Underline TARGET only if the language server finds a definition."
+  (when-let* ((server (eglot-current-server)))
+    (jsonrpc-async-request
+     server :textDocument/definition (eglot--TextDocumentPositionParams)
+     :success-fn
+     (lambda (locations)
+       (when (and (length> locations 0) (my/python-hover-current-p target))
+         (with-current-buffer (nth 1 target)
+           (save-excursion
+             (goto-char (nth 2 target))
+             (skip-syntax-forward "w_")
+             (let ((link (make-overlay (nth 2 target) (point))))
+               (overlay-put link 'window (car target))
+               (overlay-put link 'face '(:underline t))
+               (overlay-put link 'pointer 'hand)
+               (setq my/python-hover-link link))))))
+     :error-fn #'ignore :timeout 2)))
 
 (defun my/python-hover-request (target)
-  "Ask only for hover text, keeping point's highlights and doc buffer intact."
+  "Request a definition with Meta held, or ordinary hover text otherwise."
   (when (my/python-hover-current-p target)
     (with-current-buffer (nth 1 target)
       (save-excursion
         (goto-char (nth 2 target))
-        (eglot-hover-eldoc-function
-         (lambda (text &rest props)
-           (when (and text (my/python-hover-current-p target))
-             (let (eldoc-last-message)
-               (my/python-eldoc-echo
-                (list `(,text :origin eglot-hover-eldoc-function ,@props)) t)
-               (setq my/python-hover-message eldoc-last-message)))))))))
+        (if (nth 4 target)
+            (my/python-hover-definition target)
+          (eglot-hover-eldoc-function
+           (lambda (text &rest props)
+             (when (and text (my/python-hover-current-p target))
+               (let (eldoc-last-message)
+                 (my/python-eldoc-echo
+                  (list `(,text :origin eglot-hover-eldoc-function ,@props)) t)
+                 (setq my/python-hover-message eldoc-last-message))))))))))
 
 (defun my/python-hover-update ()
   "Wait for a brief pause on a symbol without enabling global mouse tracking."
-  (let ((mouse (mouse-pixel-position)))
-    (unless (equal mouse my/python-hover-mouse)
-      (setq my/python-hover-mouse mouse)
-      (let ((target (my/python-hover-symbol mouse)))
+  (let* ((mouse (mouse-pixel-position))
+         (meta (meta-down-p))
+         (state (cons meta mouse)))
+    (when (or meta (not (equal state my/python-hover-mouse)))
+      (setq my/python-hover-mouse state)
+      (let ((target (my/python-hover-symbol mouse meta)))
         (unless (equal target my/python-hover-target)
           (my/python-hover-clear)
           (when target

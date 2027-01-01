@@ -8,6 +8,7 @@
 
 (let ((dir (file-name-directory (or load-file-name buffer-file-name))))
   (require 'dev (expand-file-name "dev.el" dir))
+  (require 'modifier-keys (expand-file-name "modifier-keys.el" dir))
   (require 'dev-py-ruff (expand-file-name "dev-py-ruff.el" dir))
   (require 'dev-py-docs (expand-file-name "dev-py-docs.el" dir)))
 
