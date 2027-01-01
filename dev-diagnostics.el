@@ -109,23 +109,51 @@
      segment))
   segment)
 
+(defun dev-diagnostics--eglot-fixes (diag)
+  "Request quick fixes with only DIAG in the LSP diagnostic context."
+  (when-let* ((server (and (bound-and-true-p eglot--managed-mode)
+                           (eglot-current-server)))
+              ((eglot-server-capable :codeActionProvider))
+              (data (flymake-diagnostic-data diag))
+              (raw (alist-get 'eglot-lsp-diag data))
+              (version (or (alist-get 'eglot--doc-version data) eglot--docver))
+              ((equal version eglot--docver)))
+    (let* ((params (list :textDocument (eglot--TextDocumentIdentifier)
+                         :range (plist-get raw :range)
+                         :context (list :diagnostics (vector raw) :only ["quickfix"])))
+           (actions (eglot--request server :textDocument/codeAction params)))
+      (cl-loop for action across actions
+               for kind = (plist-get action :kind)
+               for targets = (plist-get action :diagnostics)
+               when (and (not (plist-get action :disabled))
+                         (or (equal kind "quickfix")
+                             (and kind (string-prefix-p "quickfix." kind)))
+                         (or (seq-empty-p targets) (seq-contains-p targets raw #'equal)))
+               collect (cons (plist-get action :title)
+                             (apply-partially #'eglot-execute server action))))))
+
+(defun dev-diagnostics--actions (diag)
+  "Return (LABEL . FUNCTION) pairs from DIAG's backend only."
+  (if (eq (flymake-diagnostic-backend diag) 'eglot-flymake-backend)
+      (condition-case err
+          (dev-diagnostics--eglot-fixes diag)
+        (error (message "Eglot code actions: %s" (error-message-string err)) nil))
+    (alist-get 'dev-actions (flymake-diagnostic-data diag))))
+
 (defun dev-diagnostics--menu (event)
-  "Move point as usual, showing actions only on a Flymake diagnostic."
+  "Show actions for the first diagnostic in Flymake's hover message at EVENT."
   (interactive "e")
   (mouse-set-point event)
-  (when-let* ((diagnostics (and (bound-and-true-p flymake-mode)
-                                (flymake-diagnostics (point)))))
-    (let ((text (mapconcat #'flymake-diagnostic-text diagnostics "\n")))
+  (when-let* ((diag (and (bound-and-true-p flymake-mode)
+                         (car (flymake-diagnostics (point))))))
+    (let* ((text (flymake-diagnostic-text diag))
+           (actions (dev-diagnostics--actions diag)))
       (pretty-menu-show
        event
-       (append
-        (when (and (bound-and-true-p eglot--managed-mode)
-                   (eglot-server-capable :codeActionProvider))
-          '(("Code actions…" eglot-code-actions "light_bulb" ?a)))
-        `(("Copy diagnostic" ,(lambda () (kill-new text)) "copy" ?c)
-          ("Next problem" flymake-goto-next-error "arrow_down" ?n)
-          ("Previous problem" flymake-goto-prev-error "arrow_up" ?p)
-          ("All buffer problems" flymake-show-buffer-diagnostics "list_unordered" ?l)))
+       (cons (list "Copy diagnostic" (lambda () (kill-new text)) "copy" ?c)
+             (cl-loop for (label . fn) in actions
+                      for i from 0
+                      collect (list label fn "light_bulb" (and (< i 10) (aref "1234567890" i)))))
        (string-join (split-string text) " ")))))
 
 ;;; Activation

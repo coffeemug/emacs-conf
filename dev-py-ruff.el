@@ -51,6 +51,72 @@
          (and (jsonrpc-running-p server)
               (equal (plist-get (eglot--server-info server) :name) "basedpyright")))))
 
+(defun dev-py-ruff--position (location)
+  "Convert Ruff's one-based character LOCATION to a buffer position."
+  (goto-char (point-min))
+  (unless (and (zerop (forward-line (1- (plist-get location :row))))
+               (<= 1 (plist-get location :column)
+                   (1+ (- (line-end-position) (point)))))
+    (user-error "Invalid Ruff edit location"))
+  (+ (point) (1- (plist-get location :column))))
+
+(defun dev-py-ruff--apply-fix (tick edits)
+  "Apply only the selected diagnostic's EDITS to the checked revision TICK."
+  (unless (= tick (buffer-chars-modified-tick))
+    (user-error "Buffer changed since Ruff checked it. Run Flymake again"))
+  (save-excursion
+    (save-restriction
+      (widen)
+      ;; Resolve positions before changing any line or column offsets.
+      (let ((changes
+             (mapcar (lambda (edit)
+                       (list (dev-py-ruff--position (plist-get edit :location))
+                             (dev-py-ruff--position (plist-get edit :end_location))
+                             (plist-get edit :content)))
+                     edits)))
+        (atomic-change-group
+          (dolist (change (sort changes (lambda (a b) (> (car a) (car b)))))
+            (pcase-let ((`(,beg ,end ,text) change))
+              (goto-char beg)
+              (delete-region beg end)
+              (insert text))))))))
+
+(defun dev-py-ruff--ignore-line (tick row code)
+  "Suppress only CODE on Ruff's designated ROW in revision TICK."
+  (unless (= tick (buffer-chars-modified-tick))
+    (user-error "Buffer changed since Ruff checked it. Run Flymake again"))
+  (save-excursion
+    (save-restriction
+      (widen)
+      (goto-char (dev-py-ruff--position (list :row row :column 1)))
+      (let ((case-fold-search t))
+        (if (and (re-search-forward "#[ \t]*noqa:[ \t]*" (line-end-position) t)
+                 (nth 4 (syntax-ppss)))
+            (insert code ", ")
+          (end-of-line)
+          (insert "  # noqa: " code))))))
+
+(defun dev-py-ruff--actions (item)
+  "Offer only the fix and line suppression for Ruff diagnostic ITEM."
+  (let* ((fix (plist-get item :fix))
+         (edits (plist-get fix :edits))
+         (label (or (plist-get fix :message) "Apply Ruff fix"))
+         (code (plist-get item :code))
+         (row (plist-get item :noqa_row))
+         (tick (buffer-chars-modified-tick))
+         actions)
+    (when (and (stringp code) (string-match-p "\\`[A-Z]+[0-9]+\\'" code)
+               (integerp row) (> row 0))
+      (push (cons (format "Disable %s for this line" code)
+                  (apply-partially #'dev-py-ruff--ignore-line tick row code))
+            actions))
+    (when (consp edits)
+      (push (cons (if (equal (plist-get fix :applicability) "safe")
+                      label (concat label " (unsafe)"))
+                  (apply-partially #'dev-py-ruff--apply-fix tick edits))
+            actions))
+    actions))
+
 (defun dev-py-ruff--diagnostic (item)
   (let* ((code (or (plist-get item :code) "invalid-syntax"))
          (loc (plist-get item :location))
@@ -60,11 +126,13 @@
                      ((string-match-p "\\`\\(I\\|UP\\|SIM\\|RUF\\)[0-9]" code) :note)
                      (t :warning))))
     (when (and region
-               ;; Let basedpyright dim unused names without a second underline.
-               (not (and (member code '("invalid-syntax" "F401" "F841" "F842"))
+               ;; Avoid duplicate syntax, unused-name and undefined-name diagnostics.
+               (not (and (member code '("invalid-syntax" "F401" "F821" "F841" "F842"))
                          (dev-py-ruff--basedpyright-active-p))))
       (flymake-make-diagnostic (current-buffer) (car region) (cdr region)
-                               type (format "Ruff: %s %s" code (plist-get item :message))))))
+                               type (format "Ruff: %s %s" code (plist-get item :message))
+                               (when-let* ((actions (dev-py-ruff--actions item)))
+                                 (list (cons 'dev-actions actions)))))))
 
 (defun dev-py-ruff--cancel ()
   (when dev-py-ruff--process

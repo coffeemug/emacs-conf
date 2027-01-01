@@ -36,14 +36,19 @@
                   truncate-lines t
                   line-spacing (or (bound-and-true-p corfu-x-row-spacing) 4))
       (when title
-        (insert (propertize
-                 (concat "  " (truncate-string-to-width title (+ width 5) nil nil "…") "\n")
-                 'face 'font-lock-comment-face 'line-spacing 8)))
+        (let ((fill-column (+ width 7))
+              (fill-prefix "  "))
+          (insert fill-prefix title)
+          (fill-region (point-min) (point-max))
+          (goto-char (point-max))
+          (insert "\n")
+          (put-text-property (point-min) (point) 'face 'font-lock-comment-face)
+          (put-text-property (1- (point)) (point) 'line-spacing 8)))
       (pcase-dolist (`(,label ,_command ,icon ,key) items)
         (let ((start (point)))
           (insert " " (nerd-icons-octicon (concat "nf-oct-" icon) :height 0.9)
                   "  " label (make-string (+ 3 (- width (string-width label))) ?\s)
-                  (propertize (char-to-string key) 'face 'shadow) "  ")
+                  (propertize (if key (char-to-string key) " ") 'face 'shadow) "  ")
           (add-text-properties start (point) (list 'pretty-menu-row index 'pointer 'hand))
           (cl-incf index)
           (unless (= index (length items)) (insert "\n"))))
