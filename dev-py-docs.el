@@ -130,13 +130,19 @@
                                   (eglot--TextDocumentPositionParams) :timeout 2)
                  :contents))))
 
-(defun my/python-docs-indent ()
-  "Render basedpyright's leading HTML spaces as indentation."
+(defun my/python-docs-decode-entities ()
+  "Decode Basedpyright's HTML escapes once, including leading indentation."
   (save-excursion
     (goto-char (point-min))
-    (while (re-search-forward "^\\(?:&nbsp;\\)+" nil t)
-      (replace-match (make-string (/ (- (match-end 0) (match-beginning 0)) 6) ?\s)
-                     t t))))
+    (let ((case-fold-search nil))
+      (while (re-search-forward (rx (or (seq bol (+ "&nbsp;")) "&gt;" "&lt;" "&amp;")) nil t)
+        (replace-match
+         (pcase (match-string-no-properties 0)
+           ("&gt;" ">")
+           ("&lt;" "<")
+           ("&amp;" "&")
+           (spaces (make-string (/ (length spaces) 6) ?\s)))
+         t t)))))
 
 (defun my/python-slime-page ()
   "Get SLIME's help text and index without opening a second popup."
@@ -210,7 +216,7 @@
   (let ((inhibit-read-only t))
     (erase-buffer)
     (insert (car page))
-    (when (eq tab 'basedpyright) (my/python-docs-indent))
+    (when (eq tab 'basedpyright) (my/python-docs-decode-entities))
     (setq-local imenu--index-alist nil
                 imenu-create-index-function
                 (lambda () (copy-tree (cadr page))))
