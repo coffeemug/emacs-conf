@@ -126,10 +126,15 @@
                 (win (posn-window pos)) ((window-live-p win))
                 (pt (posn-point pos)) ((integerp pt)))
       (with-current-buffer (window-buffer win)
-        (when-let* (((bound-and-true-p flymake-mode))
-                    (overlay (cdr (get-char-property-and-overlay pt 'help-echo win)))
-                    ((overlay-get overlay 'flymake-diagnostic))
-                    (diags (flymake-diagnostics pt)))
+        (when-let* ((overlay (cdr (get-char-property-and-overlay pt 'help-echo win)))
+                    (diags
+                     (cond
+                      ((overlay-get overlay 'dev-diagnostic)
+                       (delq nil (mapcar (lambda (o) (overlay-get o 'dev-diagnostic))
+                                         (overlays-at pt))))
+                      ((and (bound-and-true-p flymake-mode)
+                            (overlay-get overlay 'flymake-diagnostic))
+                       (flymake-diagnostics pt)))))
           (cons win diags))))))
 
 (defun dev-diagnostics--hide ()

@@ -110,12 +110,23 @@
       (dev-on-disable
        (lambda () (define-key python-base-mode-map key previous))))))
 
+(defun dev-py--repl-autodoc-context (parse)
+  "Skip signature lookup when Swanky cannot scan an unfinished REPL call."
+  (if (derived-mode-p 'slime-repl-mode)
+      (condition-case nil (funcall parse) (scan-error nil))
+    (funcall parse)))
+
 (defun dev-py--install-slime-hooks-and-advice ()
+  (require 'eglot)
+  (dev-add-hook 'slime-repl-mode-hook #'dev-py--repl-enable-checks)
+  (dev-add-advice 'slime-repl-insert-prompt :after #'dev-py--repl-refresh)
+  (dev-add-advice 'eglot-handle-notification :around #'dev-py--repl-diagnostics)
   ;; The completion popup in the REPL too.
   (dev-add-hook 'slime-repl-mode-hook #'corfu-mode)
   (dev-add-hook 'slime-repl-mode-hook #'dev-py--repl-display)
   ;; SLIME adds its own signature display to Python buffers when it loads
   ;; into them; put the echo-area order from dev.el back afterwards.
+  (dev-add-advice 'slime-autodoc--parse-context :around #'dev-py--repl-autodoc-context)
   (dev-add-hook 'slime-autodoc-mode-hook #'my/eglot-eldoc-order 90)
   ;; Swanky returns nil after loading a file.  Inline messages need text.
   (when (fboundp 'slime-star-display-eval-result)
@@ -195,6 +206,171 @@
            (dev-diagnostics-errors-p))
       (flymake-show-buffer-diagnostics)
     (call-interactively #'slime-compile-and-load-file)))
+
+;;; REPL call diagnostics
+
+;; Give Basedpyright a virtual sibling of the module so relative imports
+;; work.  Only the current prompt follows the source, never earlier inputs.
+(defvar dev-py--repl-documents (make-hash-table :test #'equal))
+(defvar-local dev-py--repl-uri nil)
+(defvar-local dev-py--repl-server nil)
+(defvar-local dev-py--repl-version 0)
+(defvar-local dev-py--repl-first-line nil)
+(defvar-local dev-py--repl-timer nil)
+(defvar-local dev-py--repl-errors nil)
+
+(defconst dev-py--repl-helper
+  (expand-file-name "dev-py-repl.py" (file-name-directory (or load-file-name buffer-file-name))))
+(defvar-local dev-py--repl-preamble nil)
+(defvar-local dev-py--repl-generation 0)
+
+(defun dev-py--repl-refresh ()
+  "Snapshot the live namespace once per prompt, independently of typing."
+  (when (and (derived-mode-p 'slime-repl-mode) (slime-connected-p)
+             (equal (slime-lisp-implementation-name) "python")
+             (stringp slime-buffer-package))
+    (let* ((connection (slime-connection))
+           (generation (cl-incf dev-py--repl-generation))
+           (query '(swank:dev-py-preamble)))
+      (setq dev-py--repl-preamble nil)
+      ;; Register the RPC in an isolated dictionary, leaving user bindings alone.
+      (unless (process-get connection 'dev-py-preamble)
+        (let ((code (with-temp-buffer
+                      (insert-file-contents dev-py--repl-helper)
+                      (json-serialize (buffer-string)))))
+          (setq query `(cl:progn
+                        (swank:eval-and-grab-output ,(concat "exec(" code ", {})"))
+                        ,query))))
+      (slime-eval-async query
+        (lambda (preamble)
+          (process-put connection 'dev-py-preamble t)
+          (when (= generation dev-py--repl-generation)
+            (setq dev-py--repl-preamble preamble)
+            (dev-py--repl-edited)))
+        slime-buffer-package))))
+
+(defun dev-py--repl-project-buffer ()
+  "Find a Python buffer providing the project's server even in __main__."
+  (when (bound-and-true-p project-x-current)
+    (let ((root (project-root project-x-current)))
+      (seq-find (lambda (buffer)
+                  (with-current-buffer buffer
+                    (and buffer-file-name (derived-mode-p 'python-mode 'python-ts-mode)
+                         (eglot-managed-p) (file-in-directory-p buffer-file-name root))))
+                (buffer-list)))))
+
+(defun dev-py--repl-source ()
+  (when (and (stringp slime-buffer-package) (not (equal slime-buffer-package "__main__"))
+             (bound-and-true-p project-x-current))
+    (let* ((root (project-root project-x-current))
+           (src (expand-file-name "src" root))
+           (path (replace-regexp-in-string "\\." "/" slime-buffer-package))
+           (names (list (concat path ".py") (concat path "/__init__.py"))))
+      (cl-loop for name in names
+               thereis (or (get-file-buffer (expand-file-name name root))
+                           (get-file-buffer (expand-file-name name src)))))))
+
+(defun dev-py--repl-close-document ()
+  (when dev-py--repl-uri
+    (remhash dev-py--repl-uri dev-py--repl-documents)
+    (when (jsonrpc-running-p dev-py--repl-server)
+      (jsonrpc-notify dev-py--repl-server :textDocument/didClose
+                      `(:textDocument (:uri ,dev-py--repl-uri))))
+    (setq dev-py--repl-uri nil dev-py--repl-server nil)))
+
+(defun dev-py--repl-check (buffer)
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq dev-py--repl-timer nil)
+      (let ((source (dev-py--repl-source)))
+        (if-let* ((start (marker-position slime-repl-input-start-mark))
+                  (input (buffer-substring-no-properties start (point-max)))
+                  ((not (string-blank-p input)))
+                  (context (or source (and dev-py--repl-preamble
+                                           (dev-py--repl-project-buffer))))
+                  (server (with-current-buffer context
+                            (and (eglot-managed-p) (eglot-current-server))))
+                  ((jsonrpc-running-p server)))
+            (let* ((file (if source (buffer-file-name source)
+                           (expand-file-name "main.py" (project-root project-x-current))))
+                   (uri (eglot-path-to-uri
+                         (format "%s_repl_%x.py" (file-name-sans-extension file)
+                                 (sxhash-eq buffer))))
+                   (prefix (concat
+                            (when source
+                              (with-current-buffer source
+                                (save-restriction
+                                  (widen)
+                                  (concat (buffer-substring-no-properties (point-min) (point-max))
+                                          "\n\n"))))
+                            dev-py--repl-preamble))
+                   (text (concat prefix input)))
+              (unless (and (eq server dev-py--repl-server) (equal uri dev-py--repl-uri))
+                (dev-py--repl-close-document))
+              (setq dev-py--repl-first-line (cl-count ?\n prefix))
+              (setq-local eglot-move-to-linepos-function
+                          (buffer-local-value 'eglot-move-to-linepos-function context))
+              (cl-incf dev-py--repl-version)
+              (if dev-py--repl-uri
+                  (jsonrpc-notify server :textDocument/didChange
+                                  `(:textDocument (:uri ,uri :version ,dev-py--repl-version)
+                                    :contentChanges [(:text ,text)]))
+                (setq dev-py--repl-uri uri dev-py--repl-server server)
+                (puthash uri buffer dev-py--repl-documents)
+                (jsonrpc-notify server :textDocument/didOpen
+                                `(:textDocument (:uri ,uri :languageId "python"
+                                                :version ,dev-py--repl-version :text ,text)))))
+          (dev-py--repl-close-document))))))
+
+(defun dev-py--repl-position (position)
+  (goto-char slime-repl-input-start-mark)
+  (let ((lines (- (plist-get position :line) dev-py--repl-first-line)))
+    (when (> lines 0) (forward-line lines))
+    (save-restriction
+      (narrow-to-region (point) (point-max))
+      (funcall eglot-move-to-linepos-function (plist-get position :character))
+      (point))))
+
+(defun dev-py--repl-diagnostics (original server method &rest params)
+  "Keep virtual document diagnostics out of the project's Flymake list."
+  (if-let* (((eq method 'textDocument/publishDiagnostics))
+            (buffer (gethash (plist-get params :uri) dev-py--repl-documents)))
+      (with-current-buffer buffer
+        (when (and dev-py--repl-first-line (eq server dev-py--repl-server)
+                   (equal dev-py--repl-version (plist-get params :version)))
+          (mapc #'delete-overlay dev-py--repl-errors)
+          (setq dev-py--repl-errors nil)
+          (save-excursion
+            (seq-doseq (diag (plist-get params :diagnostics))
+              (let* ((range (plist-get diag :range))
+                     (start (plist-get range :start)))
+                (when (and (>= (plist-get start :line) dev-py--repl-first-line)
+                           (or (member (plist-get diag :code)
+                                       '("reportArgumentType" "reportCallIssue"
+                                         "reportOptionalCall" "reportAttributeAccessIssue"))
+                               (and dev-py--repl-preamble
+                                    (equal (plist-get diag :code) "reportUndefinedVariable"))))
+                  (let ((overlay (make-overlay (dev-py--repl-position start)
+                                               (dev-py--repl-position (plist-get range :end)))))
+                    (overlay-put overlay 'face 'flymake-error)
+                    (overlay-put overlay 'help-echo (plist-get diag :message))
+                    (overlay-put overlay 'dev-diagnostic
+                                 (flymake-make-diagnostic
+                                  (current-buffer) (overlay-start overlay) (overlay-end overlay)
+                                  :error (plist-get diag :message)))
+                    (push overlay dev-py--repl-errors))))))))
+    (apply original server method params)))
+
+(defun dev-py--repl-edited (&rest _)
+  (when dev-py--repl-timer (cancel-timer dev-py--repl-timer))
+  (mapc #'delete-overlay dev-py--repl-errors)
+  (setq dev-py--repl-errors nil dev-py--repl-first-line nil
+        dev-py--repl-timer (run-with-idle-timer 0.2 nil #'dev-py--repl-check
+                                                (current-buffer))))
+
+(defun dev-py--repl-enable-checks ()
+  (add-hook 'after-change-functions #'dev-py--repl-edited nil t)
+  (add-hook 'kill-buffer-hook #'dev-py--repl-close-document nil t))
 
 ;;; REPL display
 
