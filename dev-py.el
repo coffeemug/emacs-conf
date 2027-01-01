@@ -283,8 +283,35 @@
         (unless (save-excursion (nth 8 (syntax-ppss (match-beginning 0))))
           (throw 'found t))))))
 
+(defun dev-py--bracket-face ()
+  "Distinguish collection construction from indexing, types and interpolation."
+  (let ((parent (when (derived-mode-p 'python-ts-mode)
+                  (treesit-node-type (treesit-node-parent (treesit-node-at (match-beginning 0)))))))
+    (cond ((member parent '("type_parameter" "subscript")) '(:foreground "#5b6268"))
+          ((member parent '("interpolation" "format_expression")) 'font-lock-builtin-face)
+          (t '(:foreground "#58aee5")))))
+
+(defun dev-py--match-brace (limit)
+  "Match collection and interpolation braces, leaving literal text alone."
+  (catch 'found
+    (while (re-search-forward "[{}]" limit t)
+      (let ((pos (match-beginning 0)))
+        (when (if (derived-mode-p 'python-ts-mode)
+                  (member (treesit-node-type (treesit-node-parent (treesit-node-at pos)))
+                          '("dictionary" "set" "dictionary_comprehension"
+                            "set_comprehension" "interpolation" "format_expression"))
+                (not (save-excursion (nth 8 (syntax-ppss pos)))))
+          (throw 'found t))))))
+
 (defconst dev-py--literal-keywords
-  '((dev-py--match-literal (0 'font-lock-number-face t))))
+  `((dev-py--match-literal (0 'font-lock-number-face t))
+    ;; Keep existing faces in strings, comments and numeric literals.
+    (,(rx (any "()")) (0 '(:foreground "#5b6268") keep))
+    (,(rx (any "[]")) (0 (dev-py--bracket-face) keep))
+    (dev-py--match-brace (0 (dev-py--bracket-face) t))
+    ("->" (0 'font-lock-builtin-face keep))
+    (,(rx (or ":=" (any "=+*/%@<>!&|^~-"))) (0 '(:foreground "#75808f") keep))
+    (,(rx (any ".,:;")) (0 '(:foreground "#8994a6") keep))))
 
 (defun dev-py--semantic-colors ()
   "Color Python symbols by kind, regardless of declaration or built-in status."
@@ -292,6 +319,7 @@
              (not dev-py--semantic-remaps))
     (setq dev-py--semantic-remaps
           (copy-tree '((font-lock-number-face (:foreground "#d08770") font-lock-number-face)
+                       (font-lock-comment-face (:foreground "#719a82") font-lock-comment-face)
                        (eglot-semantic-namespace font-lock-builtin-face)
                        (eglot-semantic-property font-lock-variable-name-face)
                        (eglot-semantic-static (:inherit nil))
