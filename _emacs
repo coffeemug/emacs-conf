@@ -69,7 +69,20 @@
     (let ((this-command (key-binding (kbd "M-."))))
       (call-interactively this-command)))
 
-  :bind (("C-o" . other-window)
+  (defun my/beginning-of-line (arg)
+    "Move to the first nonblank character if it precedes point, else line start.
+With a numeric argument other than 1, use normal C-a behavior."
+    (interactive "^p")
+    (let ((origin (point)))
+      (move-beginning-of-line arg)
+      (when (and (= arg 1) (< (point) origin))
+        (let ((start (point)))
+          (skip-chars-forward "[:space:]" origin)
+          (when (= (point) origin)
+            (goto-char start))))))
+
+  :bind (("C-a" . my/beginning-of-line)
+         ("C-o" . other-window)
          ([mouse-3] . mouse-set-point)
          ([C-down-mouse-1] . ignore)
          ([C-mouse-1] . my/goto-definition-at-mouse))
