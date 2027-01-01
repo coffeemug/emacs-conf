@@ -287,7 +287,8 @@
   "Distinguish collection construction from indexing, types and interpolation."
   (let ((parent (when (derived-mode-p 'python-ts-mode)
                   (treesit-node-type (treesit-node-parent (treesit-node-at (match-beginning 0)))))))
-    (cond ((member parent '("type_parameter" "subscript")) '(:foreground "#5b6268"))
+    (cond ((equal parent "type_parameter") '(:foreground "#5b6268"))
+          ((equal parent "subscript") '(:foreground "#707986"))
           ((member parent '("interpolation" "format_expression")) 'font-lock-builtin-face)
           (t '(:foreground "#58aee5")))))
 
@@ -303,8 +304,51 @@
                 (not (save-excursion (nth 8 (syntax-ppss pos)))))
           (throw 'found t))))))
 
+(defun dev-py--match-definition (limit)
+  "Match the defining keyword and name before LIMIT."
+  (when (derived-mode-p 'python-ts-mode)
+    (catch 'found
+      (while (re-search-forward
+              (rx line-start (* blank) (group (? "async" (+ blank)) (or "def" "class"))
+                  (+ blank) (group (+ (or word "_"))))
+              limit t)
+        (let ((node (treesit-node-at (match-beginning 2))))
+          (when (member (treesit-node-type (treesit-node-parent node))
+                        '("function_definition" "class_definition"))
+            (throw 'found t)))))))
+
+(defun dev-py--match-self (limit)
+  "Match self as an identifier, excluding attribute names."
+  (when (derived-mode-p 'python-ts-mode)
+    (let ((case-fold-search nil))
+      (catch 'found
+        (while (re-search-forward (rx symbol-start "self" symbol-end) limit t)
+          (let ((node (treesit-node-at (match-beginning 0))))
+            (when (and (equal (treesit-node-type node) "identifier")
+                       (not (equal (treesit-node-field-name node) "attribute")))
+              (throw 'found t))))))))
+
+(defun dev-py--match-keyword-argument (limit)
+  "Match the name of a keyword argument in a call before LIMIT."
+  (when (derived-mode-p 'python-ts-mode)
+    (catch 'found
+      (while (re-search-forward
+              (rx symbol-start (group (+ (or word "_"))) (* blank) "=") limit t)
+        (let ((node (treesit-node-at (match-beginning 1))))
+          (when (and (equal (treesit-node-field-name node) "name")
+                     (equal (treesit-node-type (treesit-node-parent node))
+                            "keyword_argument"))
+            (throw 'found t)))))))
+
 (defconst dev-py--literal-keywords
   `((dev-py--match-literal (0 'font-lock-number-face t))
+    (dev-py--match-self (0 '(:foreground "#898093") prepend))
+    (dev-py--match-keyword-argument (1 'font-lock-variable-name-face prepend))
+    (dev-py--match-definition
+     (1 '(:weight bold) prepend)
+     (2 (if (equal (match-string-no-properties 1) "class")
+            '(:weight bold)
+          '(:weight bold :foreground "#8fbcde")) prepend))
     ;; Keep existing faces in strings, comments and numeric literals.
     (,(rx (any "()")) (0 '(:foreground "#5b6268") keep))
     (,(rx (any "[]")) (0 (dev-py--bracket-face) keep))
@@ -317,6 +361,7 @@
   "Color Python symbols by kind, regardless of declaration or built-in status."
   (when (and (derived-mode-p 'python-mode 'python-ts-mode)
              (not dev-py--semantic-remaps))
+    (setq-local line-spacing 1)
     (setq dev-py--semantic-remaps
           (copy-tree '((font-lock-number-face (:foreground "#d08770") font-lock-number-face)
                        (font-lock-comment-face (:foreground "#719a82") font-lock-comment-face)
@@ -339,6 +384,7 @@
      (dolist (buffer (buffer-list))
        (with-current-buffer buffer
          (when dev-py--semantic-remaps
+           (when (equal line-spacing 1) (kill-local-variable 'line-spacing))
            (font-lock-remove-keywords nil dev-py--literal-keywords)
            (font-lock-flush)
            (dolist (entry dev-py--semantic-remaps)
