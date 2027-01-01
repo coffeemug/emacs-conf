@@ -231,10 +231,24 @@
     (dev-add-advice 'doom-modeline--flymake-render :filter-return
                     #'my/modeline-flymake-tooltip)))
 
-;; The inspector's options transient stays active after each toggle.
+(defun dev-py--inspector-options-pre-command ()
+  ;; Popper can reuse the menu window for the refreshed inspector.
+  ;; Only exit if the menu is actually visible.
+  (if (setq transient--window (get-buffer-window transient--buffer))
+      (transient--do-exit)
+    (transient--do-stay)))
+
+(defun dev-py-toggle-inspector-options ()
+  "Show hidden options or return to the inspector after the menu closes."
+  (interactive)
+  (if (transient-active-prefix 'slime-py-inspector-options)
+      (transient-show)
+    (pop-to-buffer (slime-inspector-buffer))))
+
 (with-eval-after-load 'slime-py
   (transient-append-suffix 'slime-py-inspector-options "q"
-    '("," "show options" transient-show :transient t)))
+    '("," "toggle options" dev-py-toggle-inspector-options
+      :transient dev-py--inspector-options-pre-command)))
 
 ;;; Python indentation
 
