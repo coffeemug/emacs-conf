@@ -288,6 +288,10 @@ left to treemacs; ARG is passed on to it."
 
 (defun treemacs-x--setup ()
   "Set up a new tree buffer; on `treemacs-mode-hook'."
+  ;; Mouse commands should prompt in the minibuffer, including confirmations.
+  (setq-local use-dialog-box nil
+              use-file-dialog nil
+              treemacs-read-string-input 'from-minibuffer)
   (setq-local void-text-area-pointer 'hand)
   (unless treemacs-x--pointer-overlay
     (setq treemacs-x--pointer-overlay
