@@ -272,9 +272,7 @@
       #'my/corfu-attribute-sort
     (funcall default)))
 
-;;; Eglot
-
-(defvar-local dev-py--semantic-remaps nil)
+;;; Python syntax highlighting
 
 (defun dev-py--match-literal (limit)
   (let ((case-fold-search nil))
@@ -287,10 +285,10 @@
   "Distinguish collection construction from indexing, types and interpolation."
   (let ((parent (when (derived-mode-p 'python-ts-mode)
                   (treesit-node-type (treesit-node-parent (treesit-node-at (match-beginning 0)))))))
-    (cond ((equal parent "type_parameter") '(:foreground "#5b6268"))
-          ((equal parent "subscript") '(:foreground "#707986"))
-          ((member parent '("interpolation" "format_expression")) 'font-lock-builtin-face)
-          (t '(:foreground "#58aee5")))))
+    (cond ((equal parent "type_parameter") 'dev-theme-grouping-face)
+          ((equal parent "subscript") 'dev-theme-indexing-face)
+          ((member parent '("interpolation" "format_expression")) 'dev-theme-accent-face)
+          (t 'dev-theme-collection-face))))
 
 (defun dev-py--match-brace (limit)
   "Match collection and interpolation braces, leaving literal text alone."
@@ -340,56 +338,33 @@
                             "keyword_argument"))
             (throw 'found t)))))))
 
-(defconst dev-py--literal-keywords
+(defconst dev-py--theme-keywords
   `((dev-py--match-literal (0 'font-lock-number-face t))
-    (dev-py--match-self (0 '(:foreground "#898093") prepend))
-    (dev-py--match-keyword-argument (1 'font-lock-variable-name-face prepend))
+    (dev-py--match-self (0 'dev-theme-instance-face prepend))
+    (dev-py--match-keyword-argument (1 'dev-theme-identifier-face prepend))
     (dev-py--match-definition
-     (1 '(:weight bold) prepend)
+     (1 'dev-theme-definition-face prepend)
      (2 (if (equal (match-string-no-properties 1) "class")
-            '(:weight bold)
-          '(:weight bold :foreground "#8fbcde")) prepend))
+            'dev-theme-definition-face
+          'dev-theme-function-definition-face) prepend))
     ;; Keep existing faces in strings, comments and numeric literals.
-    (,(rx (any "()")) (0 '(:foreground "#5b6268") keep))
+    (,(rx (any "()")) (0 'dev-theme-grouping-face keep))
     (,(rx (any "[]")) (0 (dev-py--bracket-face) keep))
     (dev-py--match-brace (0 (dev-py--bracket-face) t))
-    ("->" (0 'font-lock-builtin-face keep))
-    (,(rx (or ":=" (any "=+*/%@<>!&|^~-"))) (0 '(:foreground "#75808f") keep))
-    (,(rx (any ".,:;")) (0 '(:foreground "#8994a6") keep))))
+    ("->" (0 'dev-theme-accent-face keep))
+    (,(rx (or ":=" (any "=+*/%@<>!&|^~-"))) (0 'dev-theme-operator-face keep))
+    (,(rx (any ".,:;")) (0 'dev-theme-punctuation-face keep))))
 
 (defun dev-py--semantic-colors ()
-  "Color Python symbols by kind, regardless of declaration or built-in status."
-  (when (and (derived-mode-p 'python-mode 'python-ts-mode)
-             (not dev-py--semantic-remaps))
-    (setq-local line-spacing 1)
-    (setq dev-py--semantic-remaps
-          (copy-tree '((font-lock-number-face (:foreground "#d08770") font-lock-number-face)
-                       (font-lock-comment-face (:foreground "#719a82") font-lock-comment-face)
-                       (eglot-semantic-namespace font-lock-builtin-face)
-                       (eglot-semantic-property font-lock-variable-name-face)
-                       (eglot-semantic-static (:inherit nil))
-                       (eglot-semantic-declaration (:inherit nil))
-                       (eglot-semantic-defaultLibrary (:inherit nil)))))
-    (setq-local face-remapping-alist
-                (append dev-py--semantic-remaps face-remapping-alist))
-    (font-lock-add-keywords nil dev-py--literal-keywords t)
-    (font-lock-flush)))
+  (when (derived-mode-p 'python-mode 'python-ts-mode)
+    (dev-theme-apply dev-py--theme-keywords)))
 
 (defun dev-py--enable-semantic-colors ()
   (dev-add-hook 'python-base-mode-hook #'dev-py--semantic-colors)
   (dolist (buffer (buffer-list))
-    (with-current-buffer buffer (dev-py--semantic-colors)))
-  (dev-on-disable
-   (lambda ()
-     (dolist (buffer (buffer-list))
-       (with-current-buffer buffer
-         (when dev-py--semantic-remaps
-           (when (equal line-spacing 1) (kill-local-variable 'line-spacing))
-           (font-lock-remove-keywords nil dev-py--literal-keywords)
-           (font-lock-flush)
-           (dolist (entry dev-py--semantic-remaps)
-             (setq face-remapping-alist (delq entry face-remapping-alist)))
-           (setq dev-py--semantic-remaps nil)))))))
+    (with-current-buffer buffer (dev-py--semantic-colors))))
+
+;;; Eglot
 
 ;; Python uses basedpyright (a pyright fork that also has docstrings for
 ;; C-implemented builtins). Install it with: uv tool install basedpyright
