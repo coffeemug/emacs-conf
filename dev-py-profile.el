@@ -16,6 +16,7 @@
 
 (defvar-local dev-py--measurement-prompt nil)
 (defvar slime-py-profile--next-eval)
+(defvar slime-py-profile-eval-functions)
 
 (defun dev-py--toggle-measurement (kind)
   "Arm KIND for one submission, or cancel it if already armed."
@@ -23,20 +24,44 @@
     (user-error "Use this command in the Python REPL"))
   (let ((previous (and dev-py--measurement-prompt
                        (overlay-get dev-py--measurement-prompt 'measurement))))
-    (when previous
-      (delete-overlay dev-py--measurement-prompt)
-      (setq dev-py--measurement-prompt nil))
-    (unless (eq previous kind)
-      (setq dev-py--measurement-prompt
-            (make-overlay slime-repl-prompt-start-mark slime-repl-input-start-mark))
-      (overlay-put dev-py--measurement-prompt 'measurement kind)
-      (overlay-put dev-py--measurement-prompt 'before-string
-                   (propertize (format "[%s] " kind) 'face 'font-lock-keyword-face)))))
+    (let* ((amount (unless (eq previous kind)
+                     (pcase kind
+                       ('profile_for (read-number "Duration (seconds): "))
+                       ('time_n (read-number "Iterations: " 1)))))
+           (label (pcase kind
+                    ('profile_for (format "profile %ss" amount))
+                    ('time_n (format "time ×%s" amount))
+                    (_ kind))))
+      (when amount
+        (unless (and (> amount 0)
+                     (if (eq kind 'time_n) (integerp amount) (< amount 1.0e+INF)))
+          (user-error (if (eq kind 'time_n) "Enter a positive integer"
+                        "Enter a positive duration in seconds"))))
+      (when previous
+        (delete-overlay dev-py--measurement-prompt)
+        (setq dev-py--measurement-prompt nil))
+      (unless (eq previous kind)
+        (setq dev-py--measurement-prompt
+              (make-overlay slime-repl-prompt-start-mark slime-repl-input-start-mark))
+        (overlay-put dev-py--measurement-prompt 'measurement kind)
+        (overlay-put dev-py--measurement-prompt 'amount amount)
+        (overlay-put dev-py--measurement-prompt 'before-string
+                     (propertize (format "[%s] " label) 'face 'font-lock-keyword-face))))))
 
 (defun dev-py-repl-time ()
   "Time the next Python command."
   (interactive)
   (dev-py--toggle-measurement 'time))
+
+(defun dev-py-repl-profile-for ()
+  "Profile repeated runs of the next command for a duration in seconds."
+  (interactive)
+  (dev-py--toggle-measurement 'profile_for))
+
+(defun dev-py-repl-time-n ()
+  "Repeat the next command a specified number of times."
+  (interactive)
+  (dev-py--toggle-measurement 'time_n))
 
 (defun dev-py-repl-profile ()
   "Profile the next Python command and show its call tree."
@@ -48,25 +73,38 @@
   (when dev-py--measurement-prompt
     (pcase event
       (`(:emacs-rex (swank-repl:listener-eval ,input . ,_) ,package ,thread ,continuation)
-       (let ((kind (overlay-get dev-py--measurement-prompt 'measurement)))
+       (let* ((kind (overlay-get dev-py--measurement-prompt 'measurement))
+              (amount (overlay-get dev-py--measurement-prompt 'amount))
+              (form (cond (amount
+                           `(swank:dev-py-repeat ,input ,(symbol-name kind)
+                                                 ,(number-to-string amount)))
+                          ((eq kind 'time) `(swank:dev-py-time ,input))
+                          (t (cadr event))))
+              (request `(:emacs-rex ,form ,package ,thread ,continuation)))
          (dev-py--toggle-measurement kind)
-         (if (eq kind 'profile)
-             ;; Reuse Swanky's normal profiling, cleanup and report handling.
-             (let ((slime-py-profile--next-eval slime-py-profile-mode))
-               (slime-py-profile--wrap-eval event))
-           (slime-dispatch-event
-            `(:emacs-rex (swank:dev-py-time ,input) ,package ,thread ,continuation)
-            slime-dispatching-connection)
+         (if (memq kind '(profile profile_for))
+             ;; Wrap the entire loop in one sampling session and one report.
+             (let ((slime-py-profile--next-eval slime-py-profile-mode)
+                   (slime-py-profile-eval-functions
+                    (cons 'swank:dev-py-repeat slime-py-profile-eval-functions)))
+               (slime-py-profile--wrap-eval request))
+           (slime-dispatch-event request slime-dispatching-connection)
            t))))))
 
 (defun dev-py--install-measurements ()
   (defslime-repl-shortcut nil ("time")
     (:handler 'dev-py-repl-time)
     (:one-liner "Time the next Python command."))
+  (defslime-repl-shortcut nil ("profile_for" "profile-for")
+    (:handler 'dev-py-repl-profile-for)
+    (:one-liner "Profile the next Python command repeatedly for a duration in seconds."))
+  (defslime-repl-shortcut nil ("time_n" "time-n")
+    (:handler 'dev-py-repl-time-n)
+    (:one-liner "Time the next Python command N times (default 1)."))
   (defslime-repl-shortcut nil ("profile")
     (:handler 'dev-py-repl-profile)
     (:one-liner "Profile the next Python command and show its call tree."))
-  (dolist (name '("time" "profile"))
+  (dolist (name '("time" "profile_for" "time_n" "profile"))
     (let ((shortcut (slime-lookup-shortcut name)))
       (dev-on-disable
        (lambda () (setq slime-repl-shortcut-table

@@ -1,6 +1,8 @@
 """Swanky extension for the Emacs REPL's virtual Basedpyright document."""
 
 import keyword
+import math
+import re
 import sys
 import time
 import types
@@ -60,10 +62,61 @@ def timed_eval(string):
         repl.rpc.write_image(image)
     elif result is not None:
         repl.pp(result)
-    if elapsed < 0.001:
-        duration = f"{elapsed * 1e6:.1f} µs"
-    elif elapsed < 1:
-        duration = f"{elapsed * 1e3:.2f} ms"
+    swank_write_string(f"Elapsed: {duration(elapsed)}\n", None)
+
+
+def duration(seconds):
+    if seconds < 0.001:
+        return f"{seconds * 1e6:.1f} µs"
+    if seconds < 1:
+        return f"{seconds * 1e3:.2f} ms"
+    return f"{seconds:.3f} s"
+
+
+@defslimefun("swank:dev-py-repeat")
+def repeat_eval(string, mode, amount):
+    """Compile once and time repeated execution without presenting each result."""
+    from swanky_python import swank_common as swank
+
+    if mode == "profile_for":
+        seconds = float(amount)
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError("Duration must be positive and finite")
+    elif mode == "time_n":
+        count = int(amount)
+        if count <= 0:
+            raise ValueError("Iterations must be positive")
     else:
-        duration = f"{elapsed:.3f} s"
-    swank_write_string(f"Elapsed: {duration}\n", None)
+        raise ValueError("Unknown timing mode")
+
+    # Resolve SLIME object references and _ just as Swanky's python_eval does.
+    namespace, local = pydict()
+    namespace["__swank_presentations__"] = swank.presentations
+    if not swank.ipython or swank.request.module != swank.ipython.user_module.__name__:
+        namespace["_"] = swank.get_last_result()
+    string = re.sub(r"#.\(swank:lookup-presented-object-or-lose (\d+).\)",
+                    r"__swank_presentations__[\1]", string)
+    # Swanky identifies REPL frames by this filename prefix.
+    filename = f"<repl source #{len(swank.repl_source)}>"
+    swank.repl_source.append(string)
+    swank.cache_source(filename, string)
+    code = compile(string, filename, "exec")
+    clock = time.perf_counter
+    with swank.redirect_io():
+        start = clock()
+        if mode == "profile_for":
+            count = 0
+            while True:
+                exec(code, namespace, local)
+                count += 1
+                if clock() - start >= seconds:
+                    break
+        else:
+            for _ in range(count):
+                exec(code, namespace, local)
+        elapsed = clock() - start
+
+    unit = "iteration" if count == 1 else "iterations"
+    swank.swank_write_string(
+        f"{count:,} {unit} in {duration(elapsed)}\n"
+        f"{duration(elapsed / count)} per iteration\n", None)

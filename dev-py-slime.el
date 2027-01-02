@@ -240,7 +240,8 @@
             :handler (slime-repl-shortcut.handler shortcut)
             :one-liner doc)
            else when (memq (slime-repl-shortcut.handler shortcut)
-                           '(dev-py-repl-time dev-py-repl-profile))
+                           '(dev-py-repl-time dev-py-repl-profile-for
+                             dev-py-repl-time-n dev-py-repl-profile))
            collect shortcut))
 
 (defun dev-py--shortcut-annotation (name)
