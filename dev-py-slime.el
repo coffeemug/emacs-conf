@@ -119,6 +119,7 @@
 (defun dev-py--install-slime-hooks-and-advice ()
   (require 'eglot)
   (dev-py--install-time)
+  (dev-add-advice 'slime-handle-repl-shortcut :around #'dev-py--shortcut-menu)
   (dev-add-hook 'slime-repl-mode-hook #'dev-py--repl-enable-checks)
   (dev-add-advice 'slime-repl-insert-prompt :after #'dev-py--repl-refresh)
   (dev-add-advice 'eglot-handle-notification :around #'dev-py--repl-diagnostics)
@@ -208,6 +209,56 @@
       (flymake-show-buffer-diagnostics)
     (call-interactively #'slime-compile-and-load-file)))
 
+;;; Python REPL shortcuts
+
+(defvar slime-repl-shortcut-table)
+
+(defconst dev-py--shortcut-descriptions
+  '(("change-package" . "Switch the REPL to another Python module.")
+    ("push-package" . "Save the current module and switch to another.")
+    ("pop-package" . "Return to the last saved module.")
+    ("change-directory" . "Change Python’s working directory.")
+    ("load-system" . "Import the packages in an installed distribution.")
+    ("browse-system" . "Open a distribution’s metadata directory in Dired.")
+    ("resend-form" . "Run the last REPL input again.")
+    ("restart-inferior-lisp" . "Restart Python and reconnect the REPL.")
+    ("disconnect" . "Disconnect this SLIME session.")
+    ("disconnect-all" . "Disconnect all SLIME sessions.")
+    ("quit" . "Stop the current Python backend and close its REPL.")
+    ("sayoonara" . "Stop the current backend and close all SLIME buffers.")
+    ("help" . "List Python REPL commands and aliases.")))
+
+(defun dev-py--shortcuts ()
+  "Keep Swanky commands and supported SLIME shortcuts, including aliases."
+  (cl-loop for shortcut in slime-repl-shortcut-table
+           for name = (car (slime-repl-shortcut.names shortcut))
+           for doc = (cdr (assoc name dev-py--shortcut-descriptions))
+           when doc collect
+           (make-slime-repl-shortcut
+            :symbol (slime-repl-shortcut.symbol shortcut)
+            :names (slime-repl-shortcut.names shortcut)
+            :handler (slime-repl-shortcut.handler shortcut)
+            :one-liner doc)
+           else when (eq (slime-repl-shortcut.handler shortcut) 'dev-py-repl-time)
+           collect shortcut))
+
+(defun dev-py--shortcut-annotation (name)
+  (when-let* ((shortcut (slime-lookup-shortcut name)))
+    (concat (make-string (max 2 (- 23 (string-width name))) ?\s)
+            (slime-repl-shortcut.one-liner shortcut))))
+
+(defun dev-py--shortcut-menu (original)
+  "Limit the comma menu and its help buffer to Python commands."
+  (if (or (> (point) slime-repl-input-start-mark)
+          (not (equal (slime-lisp-implementation-name) "python")))
+      (funcall original)
+    (let ((slime-repl-shortcut-table (dev-py--shortcuts)))
+      (minibuffer-with-setup-hook
+          (lambda ()
+            (setq-local completion-extra-properties
+                        '(:annotation-function dev-py--shortcut-annotation)))
+        (funcall original)))))
+
 ;;; One-shot REPL timing
 
 (defvar-local dev-py--time-prompt nil)
@@ -239,7 +290,7 @@
 (defun dev-py--install-time ()
   (defslime-repl-shortcut nil ("time")
     (:handler 'dev-py-repl-time)
-    (:one-liner "Toggle timing for the next Python evaluation."))
+    (:one-liner "Time the next Python command."))
   (let ((shortcut (slime-lookup-shortcut "time")))
     (dev-on-disable
      (lambda () (setq slime-repl-shortcut-table
@@ -278,7 +329,8 @@
       (unless (process-get connection 'dev-py-preamble)
         (let ((code (with-temp-buffer
                       (insert-file-contents dev-py--repl-helper)
-                      (json-serialize (buffer-string)))))
+                      ;; SLIME encodes the request as UTF-8, so pass text, not JSON bytes.
+                      (decode-coding-string (json-serialize (buffer-string)) 'utf-8-unix))))
           (setq query `(cl:progn
                         (swank:eval-and-grab-output ,(concat "exec(" code ", {})"))
                         ,query))))
