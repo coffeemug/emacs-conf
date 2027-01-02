@@ -278,11 +278,11 @@ Show only the function at point, or global code outside functions."
       (python-info-current-defun))))
 
 (defun dev-py--profile-shades ()
-  "Six background shades from 25% to 100%, preserving syntax colors."
+  "Five background shades from 10% to 100%, preserving syntax colors."
   (let ((hot (color-name-to-rgb (face-background 'slime-py-profile-hot nil t)))
         (base (color-name-to-rgb (face-background 'default nil t))))
-    (cl-loop for level from 0 to 5
-             for rgb = (color-blend hot base (+ 0.25 (* 0.15 level)))
+    (cl-loop for intensity in '(0.10 0.325 0.55 0.775 1.0)
+             for rgb = (color-blend hot base intensity)
              collect (list :background (apply #'color-rgb-to-hex (append rgb '(2)))))))
 
 (defun dev-py--profile-buffer (file samples)
@@ -311,7 +311,7 @@ Show only the function at point, or global code outside functions."
                   (puthash owner (max cum (gethash owner peaks 0)) peaks)
                   (push (list start end self cum owner) spans))))))
         (pcase-dolist (`(,start ,end ,self ,cum ,owner) spans)
-          (let ((level (round (* 5.0 (/ (float cum) (gethash owner peaks))))))
+          (let ((level (round (* (1- (length shades)) (/ (float cum) (gethash owner peaks))))))
             ;; Swanky gives shorter, nested expressions higher priority.
             (slime-py-profile--overlay
              start end (nth level shades) (+ 20 (- 1000 (min 999 (- end start))))
