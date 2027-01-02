@@ -1,8 +1,8 @@
 ;;; dev-py-slime.el --- Interactive Python with Swanky  -*- lexical-binding: t; -*-
 
-(require 'window-x
-         (expand-file-name "window-x.el"
-                           (file-name-directory (or load-file-name buffer-file-name))))
+(let ((dir (file-name-directory (or load-file-name buffer-file-name))))
+  (require 'window-x (expand-file-name "window-x.el" dir))
+  (require 'dev-py-profile (expand-file-name "dev-py-profile.el" dir)))
 
 ;; Python interactive development with SLIME: swanky-python, a Python backend
 ;; for SLIME. M-x slime in a project starts Python and connects to it.
@@ -118,8 +118,7 @@
 
 (defun dev-py--install-slime-hooks-and-advice ()
   (require 'eglot)
-  (dev-py--install-measurements)
-  (dev-py--install-profile-bars)
+  (dev-py-profile-enable)
   (dev-add-advice 'slime-handle-repl-shortcut :around #'dev-py--shortcut-menu)
   (dev-add-hook 'slime-repl-mode-hook #'dev-py--repl-enable-checks)
   (dev-add-advice 'slime-repl-insert-prompt :after #'dev-py--repl-refresh)
@@ -260,207 +259,6 @@
             (setq-local completion-extra-properties
                         '(:annotation-function dev-py--shortcut-annotation)))
         (funcall original)))))
-
-;;; One-shot REPL timing and profiling
-
-(defvar-local dev-py--measurement-prompt nil)
-(defvar slime-py-profile--next-eval)
-
-(defun dev-py--toggle-measurement (kind)
-  "Arm KIND for one submission, or cancel it if already armed."
-  (unless (derived-mode-p 'slime-repl-mode)
-    (user-error "Use this command in the Python REPL"))
-  (let ((previous (and dev-py--measurement-prompt
-                       (overlay-get dev-py--measurement-prompt 'measurement))))
-    (when previous
-      (delete-overlay dev-py--measurement-prompt)
-      (setq dev-py--measurement-prompt nil))
-    (unless (eq previous kind)
-      (setq dev-py--measurement-prompt
-            (make-overlay slime-repl-prompt-start-mark slime-repl-input-start-mark))
-      (overlay-put dev-py--measurement-prompt 'measurement kind)
-      (overlay-put dev-py--measurement-prompt 'before-string
-                   (propertize (format "[%s] " kind) 'face 'font-lock-keyword-face)))))
-
-(defun dev-py-repl-time ()
-  "Time the next Python command."
-  (interactive)
-  (dev-py--toggle-measurement 'time))
-
-(defun dev-py-repl-profile ()
-  "Profile the next Python command and show its call tree."
-  (interactive)
-  (dev-py--toggle-measurement 'profile))
-
-(defun dev-py--measurement-event (event)
-  "Consume the pending measurement only when SLIME submits REPL input."
-  (when dev-py--measurement-prompt
-    (pcase event
-      (`(:emacs-rex (swank-repl:listener-eval ,input . ,_) ,package ,thread ,continuation)
-       (let ((kind (overlay-get dev-py--measurement-prompt 'measurement)))
-         (dev-py--toggle-measurement kind)
-         (if (eq kind 'profile)
-             ;; Reuse Swanky's normal profiling, cleanup and report handling.
-             (let ((slime-py-profile--next-eval slime-py-profile-mode))
-               (slime-py-profile--wrap-eval event))
-           (slime-dispatch-event
-            `(:emacs-rex (swank:dev-py-time ,input) ,package ,thread ,continuation)
-            slime-dispatching-connection)
-           t))))))
-
-(defun dev-py--install-measurements ()
-  (defslime-repl-shortcut nil ("time")
-    (:handler 'dev-py-repl-time)
-    (:one-liner "Time the next Python command."))
-  (defslime-repl-shortcut nil ("profile")
-    (:handler 'dev-py-repl-profile)
-    (:one-liner "Profile the next Python command and show its call tree."))
-  (dolist (name '("time" "profile"))
-    (let ((shortcut (slime-lookup-shortcut name)))
-      (dev-on-disable
-       (lambda () (setq slime-repl-shortcut-table
-                        (delq shortcut slime-repl-shortcut-table))))))
-  (dev-add-hook 'slime-event-hooks #'dev-py--measurement-event))
-
-;;; Profile line costs
-
-(defvar-local dev-py--profile-old-margin nil)
-(defvar-local dev-py--profile-old-fringes nil)
-(defconst dev-py--profile-bar-width 48
-  "Width in text columns for a line accounting for all samples.")
-
-(defface dev-py-profile-self
-  '((((class color) (background dark)) :background "#414f72")
-    (t :background "#d2dff7"))
-  "Self samples in a Python profile bar.")
-
-(defface dev-py-profile-callees
-  '((((class color) (background dark)) :background "#39435a")
-    (t :background "#e8effb"))
-  "Samples attributed to callees in a Python profile bar.")
-
-(defun dev-py--profile-segment (start end face priority)
-  "Tint existing characters without changing layout or covering expressions."
-  (when (< start end)
-    (let ((bar (make-overlay start end)))
-      (overlay-put bar 'slime-py-profile t)
-      (overlay-put bar 'face face)
-      (overlay-put bar 'priority priority)
-      (push bar slime-py-profile--overlays))))
-
-(defun dev-py--profile-set-margin (width outside)
-  ;; Keep the fringe out of the gap between the arrow and the bar.
-  (setq-local fringes-outside-margins outside)
-  (setq-local left-margin-width width)
-  (dolist (window (get-buffer-window-list nil nil t))
-    (pcase-let ((`(,left ,right ,_ ,persistent) (window-fringes window)))
-      (set-window-fringes window left right outside persistent))
-    (set-window-margins window width (cdr (window-margins window)))))
-
-(defun dev-py--profile-clear-margin ()
-  (when dev-py--profile-old-margin
-    (dev-py--profile-set-margin dev-py--profile-old-margin dev-py--profile-old-fringes)
-    (setq dev-py--profile-old-margin nil)))
-
-(defun dev-py--profile-clear-margins ()
-  (dolist (buffer (buffer-list))
-    (with-current-buffer buffer (dev-py--profile-clear-margin))))
-
-(defun dev-py--profile-line (original start end face priority self cum samples)
-  "Replace Swanky's full-line shading while preserving its expression overlays."
-  (if (not (plist-get face :extend))
-      (funcall original start end face priority self cum samples)
-    (unless dev-py--profile-old-margin
-      (setq dev-py--profile-old-margin (or left-margin-width 0))
-      (setq dev-py--profile-old-fringes fringes-outside-margins)
-      (dev-py--profile-set-margin (+ dev-py--profile-old-margin 7) t))
-    ;; Keep Swanky's hover text and overlay cleanup.
-    (funcall original start end nil priority self cum samples)
-    (let* ((ratio (/ (float cum) samples))
-           (label (concat (if (>= ratio 0.9995) "100%" (format "%4.1f%%" (* 100 ratio)))
-                          (if (> cum (* 2 self)) " ↳" "  ")))
-           (width (max 1 (round (* ratio dev-py--profile-bar-width))))
-           ;; Split the rounded width so the segments always sum to the total.
-           (self-width (round (* width self) cum)))
-      (overlay-put (car slime-py-profile--overlays) 'before-string
-                   (propertize " " 'display `((margin left-margin) ,label)))
-      (save-excursion
-        (goto-char start)
-        (move-to-column self-width)
-        (let ((split (point)))
-          (dev-py--profile-segment start split 'dev-py-profile-self priority)
-          (move-to-column width)
-          (dev-py--profile-segment split (point) 'dev-py-profile-callees priority))))))
-
-(defun dev-py--profile-owner (start end)
-  "Identify the innermost Python scope containing the span START to END."
-  (if (derived-mode-p 'python-ts-mode)
-      (let ((node (treesit-node-at start 'python)))
-        (while (and node
-                    (or (< (treesit-node-end node) end)
-                        (not (member (treesit-node-type node)
-                                     '("function_definition" "lambda" "class_definition")))))
-          (setq node (treesit-node-parent node)))
-        (when node (treesit-node-start node)))
-    (save-excursion
-      (goto-char start)
-      (python-info-current-defun))))
-
-(defun dev-py--profile-shades ()
-  "Six background shades from 25% to 100%, preserving syntax colors."
-  (let ((hot (color-name-to-rgb (face-background 'slime-py-profile-hot nil t)))
-        (base (color-name-to-rgb (face-background 'default nil t))))
-    (cl-loop for level from 0 to 5
-             for rgb = (color-blend hot base (+ 0.25 (* 0.15 level)))
-             collect (list :background (apply #'color-rgb-to-hex (append rgb '(2)))))))
-
-(defun dev-py--profile-buffer (original file)
-  "Keep Swanky's line annotations and scale expression costs per function."
-  ;; Render spans separately: Swanky drops calls with no self samples.
-  (funcall original (plist-put (copy-sequence file) :spans nil))
-  (let ((samples (plist-get slime-py-profile--highlighted :samples))
-        (shades (dev-py--profile-shades))
-        (peaks (make-hash-table :test #'equal))
-        changed spans)
-    (save-excursion
-      (save-restriction
-        (widen)
-        (pcase-dolist (`(,line ,_ ,_ ,text) (plist-get file :lines))
-          (slime-py--goto-line line)
-          (unless (equal text (buffer-substring-no-properties (pos-bol) (pos-eol)))
-            (push line changed)))
-        (pcase-dolist (`(,line ,col ,last ,last-col ,self ,cum) (plist-get file :spans))
-          (when (and (> cum 0) (not (memq line changed)) (not (memq last changed)))
-            (let ((start (slime-py-profile--position line col))
-                  (end (slime-py-profile--position last last-col)))
-              (when (< start end)
-                (let ((owner (dev-py--profile-owner start end)))
-                  (puthash owner (max cum (gethash owner peaks 0)) peaks)
-                  (push (list start end self cum owner) spans))))))
-        (pcase-dolist (`(,start ,end ,self ,cum ,owner) spans)
-          (let ((level (round (* 5.0 (/ (float cum) (gethash owner peaks))))))
-            ;; Swanky gives shorter, nested expressions higher priority.
-            (slime-py-profile--overlay
-             start end (nth level shades) (+ 20 (- 1000 (min 999 (- end start))))
-             self cum samples)))))))
-
-(defun dev-py--clear-profile-on-quit ()
-  "Clear source annotations when quitting a Swanky profiler report."
-  (when (bound-and-true-p slime-py-profile-report-minor-mode)
-    (slime-py-profile-clear-highlights)))
-
-(defun dev-py--install-profile-bars ()
-  (let ((previous (face-background 'slime-py-profile-hot)))
-    (set-face-background 'slime-py-profile-hot
-                         (if (eq (frame-parameter nil 'background-mode) 'dark)
-                             "#914359" "#f6cdd8"))
-    (dev-on-disable (lambda () (set-face-background 'slime-py-profile-hot previous))))
-  (dev-add-hook 'quit-window-hook #'dev-py--clear-profile-on-quit)
-  (dev-add-advice 'slime-py-profile--highlight-buffer :around #'dev-py--profile-buffer)
-  (dev-add-advice 'slime-py-profile--overlay :around #'dev-py--profile-line)
-  (dev-add-advice 'slime-py-profile--remove-overlays :before #'dev-py--profile-clear-margin)
-  (dev-add-advice 'slime-py-profile-clear-highlights :before #'dev-py--profile-clear-margins)
-  (dev-on-disable #'slime-py-profile-clear-highlights))
 
 ;;; REPL call diagnostics
 
