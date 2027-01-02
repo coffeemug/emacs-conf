@@ -70,9 +70,15 @@
          (win (posn-window pos))
          (menu (get-buffer-window buffer t))
          (frame (and menu (window-frame menu))))
-    (when (and frame (window-live-p win))
+    (when frame
+      ;; PGTK sometimes reports the release on the child frame itself,
+      ;; with coordinates relative to the parent instead of a window.
+      (when (eq win frame)
+        (pcase-let ((`(,x . ,y) (posn-x-y pos))
+                    (`(,left . ,top) (frame-position frame)))
+          (setq pos (posn-at-x-y (- x left) (- y top) frame))))
       ;; PGTK can deliver motion and clicks to the window under the popup.
-      (when (eq (window-frame win) (frame-parent frame))
+      (when (and (window-live-p win) (eq (window-frame win) (frame-parent frame)))
         (pcase-let* ((`(,x . ,y) (pretty-menu--frame-xy pos))
                      (`(,left . ,top) (frame-position frame))
                      (dx (- x left))
@@ -89,6 +95,7 @@
 (defun pretty-menu--read (buffer items)
   "Read a selection from ITEMS while BUFFER is displayed."
   (let ((track-mouse 'dropping)
+        (frame (window-frame (get-buffer-window buffer t)))
         (index 0)
         (highlight (make-overlay 1 1 buffer)))
     (overlay-put highlight 'face (if (facep 'corfu-current) 'corfu-current 'highlight))
@@ -103,6 +110,9 @@
                 (move-overlay highlight (point) (line-end-position) buffer)))
             (let ((event (read-event)))
               (cond
+               ;; Moving into the popup can switch frames before button-down.
+               ((and (eq (car-safe event) 'switch-frame)
+                     (memq (cadr event) (list frame (frame-parent frame)))) nil)
                ((mouse-movement-p event)
                 (setq index (pretty-menu--row event buffer)))
                ((mouse-event-p event)
