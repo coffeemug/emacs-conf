@@ -325,22 +325,41 @@
 ;;; Profile line costs
 
 (defvar-local dev-py--profile-old-margin nil)
+(defvar-local dev-py--profile-old-fringes nil)
 (defconst dev-py--profile-bar-width 48
   "Width in text columns for a line accounting for all samples.")
 
-(defface dev-py-profile-bar
-  '((((class color) (background dark)) :background "#36535d")
-    (t :background "#d3eeed"))
-  "Background of the cumulative cost bar behind source text.")
+(defface dev-py-profile-self
+  '((((class color) (background dark)) :background "#414f72")
+    (t :background "#d2dff7"))
+  "Self samples in a Python profile bar.")
 
-(defun dev-py--profile-set-margin (width)
+(defface dev-py-profile-callees
+  '((((class color) (background dark)) :background "#39435a")
+    (t :background "#e8effb"))
+  "Samples attributed to callees in a Python profile bar.")
+
+(defun dev-py--profile-segment (start end face priority)
+  "Tint existing characters without changing layout or covering expressions."
+  (when (< start end)
+    (let ((bar (make-overlay start end)))
+      (overlay-put bar 'slime-py-profile t)
+      (overlay-put bar 'face face)
+      (overlay-put bar 'priority priority)
+      (push bar slime-py-profile--overlays))))
+
+(defun dev-py--profile-set-margin (width outside)
+  ;; Keep the fringe out of the gap between the arrow and the bar.
+  (setq-local fringes-outside-margins outside)
   (setq-local left-margin-width width)
   (dolist (window (get-buffer-window-list nil nil t))
+    (pcase-let ((`(,left ,right ,_ ,persistent) (window-fringes window)))
+      (set-window-fringes window left right outside persistent))
     (set-window-margins window width (cdr (window-margins window)))))
 
 (defun dev-py--profile-clear-margin ()
   (when dev-py--profile-old-margin
-    (dev-py--profile-set-margin dev-py--profile-old-margin)
+    (dev-py--profile-set-margin dev-py--profile-old-margin dev-py--profile-old-fringes)
     (setq dev-py--profile-old-margin nil)))
 
 (defun dev-py--profile-clear-margins ()
@@ -353,25 +372,77 @@
       (funcall original start end face priority self cum samples)
     (unless dev-py--profile-old-margin
       (setq dev-py--profile-old-margin (or left-margin-width 0))
-      (dev-py--profile-set-margin (+ dev-py--profile-old-margin 7)))
+      (setq dev-py--profile-old-fringes fringes-outside-margins)
+      (dev-py--profile-set-margin (+ dev-py--profile-old-margin 7) t))
     ;; Keep Swanky's hover text and overlay cleanup.
     (funcall original start end nil priority self cum samples)
     (let* ((ratio (/ (float cum) samples))
-           (label (format "%5.1f%% " (* 100 ratio)))
+           (label (concat (if (>= ratio 0.9995) "100%" (format "%4.1f%%" (* 100 ratio)))
+                          (if (> cum (* 2 self)) " ↳" "  ")))
            (width (max 1 (round (* ratio dev-py--profile-bar-width))))
-           (bar-end (save-excursion
-                      (goto-char start)
-                      (move-to-column width)
-                      (point))))
+           ;; Split the rounded width so the segments always sum to the total.
+           (self-width (round (* width self) cum)))
       (overlay-put (car slime-py-profile--overlays) 'before-string
                    (propertize " " 'display `((margin left-margin) ,label)))
-      ;; Tint existing characters without changing layout or covering expressions.
-      (when (> bar-end start)
-        (let ((bar (make-overlay start bar-end)))
-          (overlay-put bar 'slime-py-profile t)
-          (overlay-put bar 'face 'dev-py-profile-bar)
-          (overlay-put bar 'priority priority)
-          (push bar slime-py-profile--overlays))))))
+      (save-excursion
+        (goto-char start)
+        (move-to-column self-width)
+        (let ((split (point)))
+          (dev-py--profile-segment start split 'dev-py-profile-self priority)
+          (move-to-column width)
+          (dev-py--profile-segment split (point) 'dev-py-profile-callees priority))))))
+
+(defun dev-py--profile-owner (start end)
+  "Identify the innermost Python scope containing the span START to END."
+  (if (derived-mode-p 'python-ts-mode)
+      (let ((node (treesit-node-at start 'python)))
+        (while (and node
+                    (or (< (treesit-node-end node) end)
+                        (not (member (treesit-node-type node)
+                                     '("function_definition" "lambda" "class_definition")))))
+          (setq node (treesit-node-parent node)))
+        (when node (treesit-node-start node)))
+    (save-excursion
+      (goto-char start)
+      (python-info-current-defun))))
+
+(defun dev-py--profile-shades ()
+  "Six background shades from 25% to 100%, preserving syntax colors."
+  (let ((hot (color-name-to-rgb (face-background 'slime-py-profile-hot nil t)))
+        (base (color-name-to-rgb (face-background 'default nil t))))
+    (cl-loop for level from 0 to 5
+             for rgb = (color-blend hot base (+ 0.25 (* 0.15 level)))
+             collect (list :background (apply #'color-rgb-to-hex (append rgb '(2)))))))
+
+(defun dev-py--profile-buffer (original file)
+  "Keep Swanky's line annotations and scale expression costs per function."
+  ;; Render spans separately: Swanky drops calls with no self samples.
+  (funcall original (plist-put (copy-sequence file) :spans nil))
+  (let ((samples (plist-get slime-py-profile--highlighted :samples))
+        (shades (dev-py--profile-shades))
+        (peaks (make-hash-table :test #'equal))
+        changed spans)
+    (save-excursion
+      (save-restriction
+        (widen)
+        (pcase-dolist (`(,line ,_ ,_ ,text) (plist-get file :lines))
+          (slime-py--goto-line line)
+          (unless (equal text (buffer-substring-no-properties (pos-bol) (pos-eol)))
+            (push line changed)))
+        (pcase-dolist (`(,line ,col ,last ,last-col ,self ,cum) (plist-get file :spans))
+          (when (and (> cum 0) (not (memq line changed)) (not (memq last changed)))
+            (let ((start (slime-py-profile--position line col))
+                  (end (slime-py-profile--position last last-col)))
+              (when (< start end)
+                (let ((owner (dev-py--profile-owner start end)))
+                  (puthash owner (max cum (gethash owner peaks 0)) peaks)
+                  (push (list start end self cum owner) spans))))))
+        (pcase-dolist (`(,start ,end ,self ,cum ,owner) spans)
+          (let ((level (round (* 5.0 (/ (float cum) (gethash owner peaks))))))
+            ;; Swanky gives shorter, nested expressions higher priority.
+            (slime-py-profile--overlay
+             start end (nth level shades) (+ 20 (- 1000 (min 999 (- end start))))
+             self cum samples)))))))
 
 (defun dev-py--clear-profile-on-quit ()
   "Clear source annotations when quitting a Swanky profiler report."
@@ -379,7 +450,13 @@
     (slime-py-profile-clear-highlights)))
 
 (defun dev-py--install-profile-bars ()
+  (let ((previous (face-background 'slime-py-profile-hot)))
+    (set-face-background 'slime-py-profile-hot
+                         (if (eq (frame-parameter nil 'background-mode) 'dark)
+                             "#914359" "#f6cdd8"))
+    (dev-on-disable (lambda () (set-face-background 'slime-py-profile-hot previous))))
   (dev-add-hook 'quit-window-hook #'dev-py--clear-profile-on-quit)
+  (dev-add-advice 'slime-py-profile--highlight-buffer :around #'dev-py--profile-buffer)
   (dev-add-advice 'slime-py-profile--overlay :around #'dev-py--profile-line)
   (dev-add-advice 'slime-py-profile--remove-overlays :before #'dev-py--profile-clear-margin)
   (dev-add-advice 'slime-py-profile-clear-highlights :before #'dev-py--profile-clear-margins)
