@@ -118,6 +118,7 @@
 
 (defun dev-py--install-slime-hooks-and-advice ()
   (require 'eglot)
+  (dev-py--install-time)
   (dev-add-hook 'slime-repl-mode-hook #'dev-py--repl-enable-checks)
   (dev-add-advice 'slime-repl-insert-prompt :after #'dev-py--repl-refresh)
   (dev-add-advice 'eglot-handle-notification :around #'dev-py--repl-diagnostics)
@@ -206,6 +207,44 @@
            (dev-diagnostics-errors-p))
       (flymake-show-buffer-diagnostics)
     (call-interactively #'slime-compile-and-load-file)))
+
+;;; One-shot REPL timing
+
+(defvar-local dev-py--time-prompt nil)
+
+(defun dev-py-repl-time ()
+  "Toggle wall-clock timing for the next REPL evaluation."
+  (interactive)
+  (unless (derived-mode-p 'slime-repl-mode)
+    (user-error "Use this command in the Python REPL"))
+  (if dev-py--time-prompt
+      (progn (delete-overlay dev-py--time-prompt)
+             (setq dev-py--time-prompt nil))
+    (setq dev-py--time-prompt
+          (make-overlay slime-repl-prompt-start-mark slime-repl-input-start-mark))
+    (overlay-put dev-py--time-prompt 'before-string
+                 (propertize "[time] " 'face 'font-lock-keyword-face))))
+
+(defun dev-py--time-event (event)
+  "Time only an actual submission, preserving SLIME's normal continuation."
+  (when dev-py--time-prompt
+    (pcase event
+      (`(:emacs-rex (swank-repl:listener-eval ,input . ,_) ,package ,thread ,continuation)
+       (dev-py-repl-time)
+       (slime-dispatch-event
+        `(:emacs-rex (swank:dev-py-time ,input) ,package ,thread ,continuation)
+        slime-dispatching-connection)
+       t))))
+
+(defun dev-py--install-time ()
+  (defslime-repl-shortcut nil ("time")
+    (:handler 'dev-py-repl-time)
+    (:one-liner "Toggle timing for the next Python evaluation."))
+  (let ((shortcut (slime-lookup-shortcut "time")))
+    (dev-on-disable
+     (lambda () (setq slime-repl-shortcut-table
+                      (delq shortcut slime-repl-shortcut-table)))))
+  (dev-add-hook 'slime-event-hooks #'dev-py--time-event))
 
 ;;; REPL call diagnostics
 

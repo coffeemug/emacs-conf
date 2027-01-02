@@ -2,6 +2,7 @@
 
 import keyword
 import sys
+import time
 import types
 
 from swanky_python.swank_common import defslimefun, pydict
@@ -44,3 +45,25 @@ def preamble():
     lines = ["from typing import Any as __repl_any"]
     lines.extend(declaration(k, v) for k, v in names.items() if identifier(k))
     return "\n".join(lines) + "\n"
+
+
+@defslimefun("swank:dev-py-time")
+def timed_eval(string):
+    """Match listener_eval's presentation handling outside the timed region."""
+    from swanky_python import swank_repl as repl
+    from swanky_python.swank_common import swank_write_string
+
+    start = time.perf_counter()
+    result = repl.python_eval(string)
+    elapsed = time.perf_counter() - start
+    if image := repl.get_result_image(result):
+        repl.rpc.write_image(image)
+    elif result is not None:
+        repl.pp(result)
+    if elapsed < 0.001:
+        duration = f"{elapsed * 1e6:.1f} µs"
+    elif elapsed < 1:
+        duration = f"{elapsed * 1e3:.2f} ms"
+    else:
+        duration = f"{elapsed:.3f} s"
+    swank_write_string(f"Elapsed: {duration}\n", None)
