@@ -118,7 +118,8 @@
 
 (defun dev-py--install-slime-hooks-and-advice ()
   (require 'eglot)
-  (dev-py--install-time)
+  (dev-py--install-measurements)
+  (dev-py--install-profile-bars)
   (dev-add-advice 'slime-handle-repl-shortcut :around #'dev-py--shortcut-menu)
   (dev-add-hook 'slime-repl-mode-hook #'dev-py--repl-enable-checks)
   (dev-add-advice 'slime-repl-insert-prompt :after #'dev-py--repl-refresh)
@@ -239,7 +240,8 @@
             :names (slime-repl-shortcut.names shortcut)
             :handler (slime-repl-shortcut.handler shortcut)
             :one-liner doc)
-           else when (eq (slime-repl-shortcut.handler shortcut) 'dev-py-repl-time)
+           else when (memq (slime-repl-shortcut.handler shortcut)
+                           '(dev-py-repl-time dev-py-repl-profile))
            collect shortcut))
 
 (defun dev-py--shortcut-annotation (name)
@@ -259,43 +261,129 @@
                         '(:annotation-function dev-py--shortcut-annotation)))
         (funcall original)))))
 
-;;; One-shot REPL timing
+;;; One-shot REPL timing and profiling
 
-(defvar-local dev-py--time-prompt nil)
+(defvar-local dev-py--measurement-prompt nil)
+(defvar slime-py-profile--next-eval)
 
-(defun dev-py-repl-time ()
-  "Toggle wall-clock timing for the next REPL evaluation."
-  (interactive)
+(defun dev-py--toggle-measurement (kind)
+  "Arm KIND for one submission, or cancel it if already armed."
   (unless (derived-mode-p 'slime-repl-mode)
     (user-error "Use this command in the Python REPL"))
-  (if dev-py--time-prompt
-      (progn (delete-overlay dev-py--time-prompt)
-             (setq dev-py--time-prompt nil))
-    (setq dev-py--time-prompt
-          (make-overlay slime-repl-prompt-start-mark slime-repl-input-start-mark))
-    (overlay-put dev-py--time-prompt 'before-string
-                 (propertize "[time] " 'face 'font-lock-keyword-face))))
+  (let ((previous (and dev-py--measurement-prompt
+                       (overlay-get dev-py--measurement-prompt 'measurement))))
+    (when previous
+      (delete-overlay dev-py--measurement-prompt)
+      (setq dev-py--measurement-prompt nil))
+    (unless (eq previous kind)
+      (setq dev-py--measurement-prompt
+            (make-overlay slime-repl-prompt-start-mark slime-repl-input-start-mark))
+      (overlay-put dev-py--measurement-prompt 'measurement kind)
+      (overlay-put dev-py--measurement-prompt 'before-string
+                   (propertize (format "[%s] " kind) 'face 'font-lock-keyword-face)))))
 
-(defun dev-py--time-event (event)
-  "Time only an actual submission, preserving SLIME's normal continuation."
-  (when dev-py--time-prompt
+(defun dev-py-repl-time ()
+  "Time the next Python command."
+  (interactive)
+  (dev-py--toggle-measurement 'time))
+
+(defun dev-py-repl-profile ()
+  "Profile the next Python command and show its call tree."
+  (interactive)
+  (dev-py--toggle-measurement 'profile))
+
+(defun dev-py--measurement-event (event)
+  "Consume the pending measurement only when SLIME submits REPL input."
+  (when dev-py--measurement-prompt
     (pcase event
       (`(:emacs-rex (swank-repl:listener-eval ,input . ,_) ,package ,thread ,continuation)
-       (dev-py-repl-time)
-       (slime-dispatch-event
-        `(:emacs-rex (swank:dev-py-time ,input) ,package ,thread ,continuation)
-        slime-dispatching-connection)
-       t))))
+       (let ((kind (overlay-get dev-py--measurement-prompt 'measurement)))
+         (dev-py--toggle-measurement kind)
+         (if (eq kind 'profile)
+             ;; Reuse Swanky's normal profiling, cleanup and report handling.
+             (let ((slime-py-profile--next-eval slime-py-profile-mode))
+               (slime-py-profile--wrap-eval event))
+           (slime-dispatch-event
+            `(:emacs-rex (swank:dev-py-time ,input) ,package ,thread ,continuation)
+            slime-dispatching-connection)
+           t))))))
 
-(defun dev-py--install-time ()
+(defun dev-py--install-measurements ()
   (defslime-repl-shortcut nil ("time")
     (:handler 'dev-py-repl-time)
     (:one-liner "Time the next Python command."))
-  (let ((shortcut (slime-lookup-shortcut "time")))
-    (dev-on-disable
-     (lambda () (setq slime-repl-shortcut-table
-                      (delq shortcut slime-repl-shortcut-table)))))
-  (dev-add-hook 'slime-event-hooks #'dev-py--time-event))
+  (defslime-repl-shortcut nil ("profile")
+    (:handler 'dev-py-repl-profile)
+    (:one-liner "Profile the next Python command and show its call tree."))
+  (dolist (name '("time" "profile"))
+    (let ((shortcut (slime-lookup-shortcut name)))
+      (dev-on-disable
+       (lambda () (setq slime-repl-shortcut-table
+                        (delq shortcut slime-repl-shortcut-table))))))
+  (dev-add-hook 'slime-event-hooks #'dev-py--measurement-event))
+
+;;; Profile line costs
+
+(defvar-local dev-py--profile-old-margin nil)
+(defconst dev-py--profile-bar-width 48
+  "Width in text columns for a line accounting for all samples.")
+
+(defface dev-py-profile-bar
+  '((((class color) (background dark)) :background "#36535d")
+    (t :background "#d3eeed"))
+  "Background of the cumulative cost bar behind source text.")
+
+(defun dev-py--profile-set-margin (width)
+  (setq-local left-margin-width width)
+  (dolist (window (get-buffer-window-list nil nil t))
+    (set-window-margins window width (cdr (window-margins window)))))
+
+(defun dev-py--profile-clear-margin ()
+  (when dev-py--profile-old-margin
+    (dev-py--profile-set-margin dev-py--profile-old-margin)
+    (setq dev-py--profile-old-margin nil)))
+
+(defun dev-py--profile-clear-margins ()
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer (dev-py--profile-clear-margin))))
+
+(defun dev-py--profile-line (original start end face priority self cum samples)
+  "Replace Swanky's full-line shading while preserving its expression overlays."
+  (if (not (plist-get face :extend))
+      (funcall original start end face priority self cum samples)
+    (unless dev-py--profile-old-margin
+      (setq dev-py--profile-old-margin (or left-margin-width 0))
+      (dev-py--profile-set-margin (+ dev-py--profile-old-margin 7)))
+    ;; Keep Swanky's hover text and overlay cleanup.
+    (funcall original start end nil priority self cum samples)
+    (let* ((ratio (/ (float cum) samples))
+           (label (format "%5.1f%% " (* 100 ratio)))
+           (width (max 1 (round (* ratio dev-py--profile-bar-width))))
+           (bar-end (save-excursion
+                      (goto-char start)
+                      (move-to-column width)
+                      (point))))
+      (overlay-put (car slime-py-profile--overlays) 'before-string
+                   (propertize " " 'display `((margin left-margin) ,label)))
+      ;; Tint existing characters without changing layout or covering expressions.
+      (when (> bar-end start)
+        (let ((bar (make-overlay start bar-end)))
+          (overlay-put bar 'slime-py-profile t)
+          (overlay-put bar 'face 'dev-py-profile-bar)
+          (overlay-put bar 'priority priority)
+          (push bar slime-py-profile--overlays))))))
+
+(defun dev-py--clear-profile-on-quit ()
+  "Clear source annotations when quitting a Swanky profiler report."
+  (when (bound-and-true-p slime-py-profile-report-minor-mode)
+    (slime-py-profile-clear-highlights)))
+
+(defun dev-py--install-profile-bars ()
+  (dev-add-hook 'quit-window-hook #'dev-py--clear-profile-on-quit)
+  (dev-add-advice 'slime-py-profile--overlay :around #'dev-py--profile-line)
+  (dev-add-advice 'slime-py-profile--remove-overlays :before #'dev-py--profile-clear-margin)
+  (dev-add-advice 'slime-py-profile-clear-highlights :before #'dev-py--profile-clear-margins)
+  (dev-on-disable #'slime-py-profile-clear-highlights))
 
 ;;; REPL call diagnostics
 
